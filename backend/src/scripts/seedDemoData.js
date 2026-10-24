@@ -1,20 +1,20 @@
 // scripts/seedDemoData.js
 // Creates a working demo setup so the app can be tested immediately:
-// tenant -> branch -> location -> admin user -> categories -> purities -> gold rates
-// -> pricing profiles (retail/wholesale) -> product masters -> sample stock (BULK).
+// tenant -> branch -> storage hierarchy (safe, boxes, counters) -> admin user -> categories ->
+// purities -> gold rates -> pricing profiles -> designs -> opening stock -> display trays on
+// counters -> a design with an unknown quantity -> a design issued to a karigar.
 //
-// It also proves two things: adding "Male Ring" twice does not create a duplicate row, and
-// retail stock and wholesale stock are priced from their own pricing profiles.
+// It shows the current rules: one box holds many designs, one design can sit in several boxes and
+// on several counters, and a quantity that is not final is never stored as zero.
 //
 // Usage: npm run db:seed:demo
 import dotenv from 'dotenv';
 dotenv.config();
 import db from '../models/index.js';
-import { createItemInternal } from '../controllers/itemController.js';
 
 const {
   sequelize, Tenant, Branch, Location, User, Category, PurityMaster,
-  GoldRate, PricingProfile, ProductMaster, Item, BulkItem,
+  GoldRate, PricingProfile, Item,
 } = db;
 
 async function run() {
@@ -33,23 +33,29 @@ async function run() {
     console.log('✅ Demo branch created');
   }
 
-  // Single storage model: one Wholesale Store per branch, with a Display Tray inside it.
-  let location = await Location.findOne({ where: { tenant_id: tenant.id, branch_id: branch.id, storage_type: 'WHOLESALE_STORE' } });
-  if (!location) {
-    location = await Location.create({
-      tenant_id: tenant.id, branch_id: branch.id, name: 'Wholesale Store', level: 1,
-      storage_type: 'WHOLESALE_STORE', empty_weight: 500, capacity_weight: 5000, capacity_pieces: 500,
+  // ---- Storage hierarchy (Safe > Box > Sub-box, Counters, Display Tray root) ----
+  // Wholesale Store = the Main Safe. Its boxes (dibbas) can hold many designs each.
+  const place = async (name, parent, storage_type, container_type) => {
+    const [row] = await Location.findOrCreate({
+      where: { tenant_id: tenant.id, branch_id: branch.id, name, parent_id: parent ? parent.id : null },
+      defaults: {
+        tenant_id: tenant.id, branch_id: branch.id, name, parent_id: parent ? parent.id : null,
+        level: parent ? parent.level + 1 : 1, storage_type, container_type, empty_weight: 0,
+      },
     });
-    console.log('✅ Demo Wholesale Store created');
-  }
-  let trayLocation = await Location.findOne({ where: { tenant_id: tenant.id, branch_id: branch.id, storage_type: 'TRAY_DISPLAY' } });
-  if (!trayLocation) {
-    trayLocation = await Location.create({
-      tenant_id: tenant.id, branch_id: branch.id, parent_id: location.id, name: 'Display Tray', level: 2,
-      storage_type: 'TRAY_DISPLAY', empty_weight: 150, capacity_weight: 500, capacity_pieces: 20,
-    });
-    console.log('✅ Demo Display Tray created');
-  }
+    return row;
+  };
+  const mainSafe = await place('Main Safe', null, 'WHOLESALE_STORE', 'SAFE');
+  const boxD1 = await place('Dibba D1', mainSafe, 'GENERAL', 'BOX');
+  const boxD2 = await place('Dibba D2', mainSafe, 'GENERAL', 'BOX');
+  const boxD2A = await place('Dibba D2-A', boxD2, 'GENERAL', 'BOX');
+  const boxD6 = await place('Dibba D6', mainSafe, 'GENERAL', 'BOX');
+  const boxD7 = await place('Dibba D7', mainSafe, 'GENERAL', 'BOX');
+  // The Display Tray root is its own top-level place, not inside the Main Safe.
+  await place('Display Tray', null, 'TRAY_DISPLAY', 'OTHER');
+  const counter1 = await place('Counter C1', null, 'GENERAL', 'COUNTER');
+  const counter2 = await place('Counter C2', null, 'GENERAL', 'COUNTER');
+  console.log('✅ Storage hierarchy ready: Main Safe > Dibba D1, D2 (> D2-A), D6, D7; Counters C1, C2; Display Tray');
 
   let admin = await User.findOne({ where: { email: 'admin@demo.test' } });
   if (!admin) {
@@ -66,6 +72,8 @@ async function run() {
     { name: 'Necklace', code: 'NECKLACE', gender_applicable: 'ALL' },
     { name: 'Bangle', code: 'BANGLE', gender_applicable: 'ALL' },
     { name: 'Chain', code: 'CHAIN', gender_applicable: 'ALL' },
+    { name: 'Kundal', code: 'KUNDAL', gender_applicable: 'FEMALE' },
+    { name: 'Baali', code: 'BAALI', gender_applicable: 'FEMALE' },
   ];
   const categories = {};
   for (const c of categoriesData) {
@@ -115,67 +123,89 @@ async function run() {
   });
   console.log('✅ Default RETAIL & WHOLESALE pricing profiles ready (edit anytime from Pricing screen)');
 
-  // ---- Product masters (designs) ----
-  const [maleRing] = await ProductMaster.findOrCreate({
-    where: { tenant_id: tenant.id, design_code: 'MR-001' },
-    defaults: {
-      tenant_id: tenant.id, category_id: categories.RING.id, design_code: 'MR-001', product_name: 'Male Gold Ring',
-      gender_category: 'MALE', metal_type: 'GOLD', default_purity: '22K',
-    },
+  // ---- Designs, stock, trays and karigar ----
+  // Everything below goes through the same controller functions the screens use, so the demo data
+  // follows exactly the same rules (box placement, opening stock, tray deduction, karigar flow).
+  const call = (fn, { body = {}, query = {}, params = {} } = {}) => new Promise((resolve, reject) => {
+    const req = {
+      body, query, params,
+      user: { id: admin.id, name: admin.name, role: 'ADMIN' },
+      scope: { tenant_id: tenant.id, branch_id: branch.id },
+    };
+    const res = { status(code) { this.code = code; return this; }, json(data) { resolve(data); } };
+    fn(req, res, reject);
   });
-  const [femaleNecklace] = await ProductMaster.findOrCreate({
-    where: { tenant_id: tenant.id, design_code: 'FN-001' },
-    defaults: {
-      tenant_id: tenant.id, category_id: categories.NECKLACE.id, design_code: 'FN-001', product_name: 'Female Gold Necklace',
-      gender_category: 'FEMALE', metal_type: 'GOLD', default_purity: '22K',
-    },
-  });
-  console.log('✅ Sample designs ready: Male Gold Ring (MR-001), Female Gold Necklace (FN-001)');
+  const { createProductMaster } = await import('../controllers/productMasterController.js');
+  const { createOpeningStock } = await import('../controllers/openingStockController.js');
+  const { createTray, addPiece } = await import('../controllers/displayTrayController.js');
+  const { placeDesign } = await import('../controllers/locationController.js');
+  const { createManufacturingOrder } = await import('../controllers/manufacturingController.js');
 
-  // ---- Sample stock: everything lands in the Wholesale Store first ----
   const alreadyStocked = await Item.count({ where: { tenant_id: tenant.id } });
   if (alreadyStocked > 0) {
-    console.log('ℹ️  Stock already exists, skipping sample stock.');
+    console.log('ℹ️  Stock already exists, skipping sample designs and stock.');
   } else {
-    const t = await sequelize.transaction();
-    try {
-      const ring = await createItemInternal({
-        tenant_id: tenant.id, branch_id: branch.id, location_id: location.id, product_master_id: maleRing.id,
-        mode: 'BULK', total_pieces: 5, total_gross_weight: 25, total_net_weight: 24, source_type: 'DIRECT_ENTRY',
-      }, { transaction: t, userId: admin.id });
+    const today = new Date().toISOString().slice(0, 10);
+    const design = (category, code, name, extra = {}) => call(createProductMaster, {
+      body: {
+        category_id: categories[category].id, design_code: code, product_name: name,
+        metal_type: 'GOLD', default_purity: '22K', gender_category: extra.gender || 'UNISEX',
+        box_location_id: extra.box ? extra.box.id : undefined,
+      },
+    });
 
-      // Same design added again - merges into the same row (still ONE row, 8 pieces).
-      await createItemInternal({
-        tenant_id: tenant.id, branch_id: branch.id, location_id: location.id, product_master_id: maleRing.id,
-        mode: 'BULK', total_pieces: 3, total_gross_weight: 15, total_net_weight: 14.4, source_type: 'DIRECT_ENTRY',
-      }, { transaction: t, userId: admin.id });
+    // Designs are created inside a box (or none: they land in the "Unallocated" box). Quantity stays
+    // "not final" until opening stock or a purchase gives it a real number.
+    const maleRing = await design('RING', 'MR-001', 'Male Gold Ring', { gender: 'MALE', box: boxD1 });
+    const ladiesRing = await design('RING', 'LR-001', 'Ladies Ring', { gender: 'FEMALE', box: boxD1 });
+    const necklace = await design('NECKLACE', 'FN-001', 'Female Gold Necklace', { gender: 'FEMALE', box: boxD2 });
+    const kundal = await design('KUNDAL', 'KD-001', 'Kundal Plain', { gender: 'FEMALE', box: boxD2 });
+    const baali = await design('BAALI', 'BL-001', 'Baali', { gender: 'FEMALE', box: boxD6 });
+    const chain = await design('CHAIN', 'CH-001', 'Gold Chain', { box: boxD7 });         // quantity not final
+    const necklaceSet = await design('NECKLACE', 'NS-001', 'Necklace Set', { box: boxD7 }); // goes to the karigar
+    await design('BANGLE', 'BG-001', 'Gold Bangle');                                       // no box chosen
+    console.log('✅ 8 designs created (one box holds several designs; BG-001 has no box -> "Unallocated")');
 
-      await createItemInternal({
-        tenant_id: tenant.id, branch_id: branch.id, location_id: location.id, product_master_id: femaleNecklace.id,
-        mode: 'BULK', total_pieces: 2, total_gross_weight: 40, total_net_weight: 38.5, source_type: 'DIRECT_ENTRY',
-      }, { transaction: t, userId: admin.id });
+    // Opening stock: quantity and weight per design, entered once.
+    const opening = (d, pieces, weight) => call(createOpeningStock, {
+      body: { product_master_id: d.id, opening_pieces: pieces, opening_weight: weight, as_on_date: today, notes: 'Demo opening stock' },
+    });
+    await opening(maleRing, 8, 40);
+    await opening(ladiesRing, 12, 30);
+    await opening(necklace, 2, 40);
+    await opening(kundal, 20, 60);
+    await opening(baali, 10, 80);
+    console.log('✅ Opening stock entered (CH-001, NS-001 and BG-001 stay "quantity not final")');
 
-      // Move 3 of the 8 rings from wholesale onto the display tray (same maths as move-to-tray).
-      const bulk = await BulkItem.findOne({ where: { item_id: ring.id }, transaction: t });
-      const perGross = Number(bulk.total_gross_weight) / Number(bulk.total_pieces);
-      const perNet = Number(bulk.total_net_weight) / Number(bulk.total_pieces);
-      bulk.total_pieces = Number(bulk.total_pieces) - 3;
-      bulk.total_gross_weight = Number(bulk.total_gross_weight) - perGross * 3;
-      bulk.total_net_weight = Number(bulk.total_net_weight) - perNet * 3;
-      bulk.tray_pieces = 3;
-      bulk.tray_gross_weight = perGross * 3;
-      bulk.tray_net_weight = perNet * 3;
-      await bulk.save({ transaction: t });
+    // The same design can also sit in a second box.
+    await call(placeDesign, { params: { id: boxD2A.id }, body: { product_master_id: maleRing.id, pieces: 4, weight: 20 } });
+    console.log('✅ Male Gold Ring is also in Dibba D2-A (4 pcs): one design, two boxes');
 
-      await t.commit();
-      console.log('✅ Sample stock created - Male Ring: ONE row, 5 in wholesale + 3 on tray. Necklace: 2 in wholesale.');
-    } catch (err) {
-      await t.rollback();
-      throw err;
-    }
+    // Trays on counters. Each piece is entered one by one and is taken out of wholesale stock.
+    const tray1 = await call(createTray, { body: { name: 'T1', total_slots: 4, location_id: counter1.id } });
+    const tray2 = await call(createTray, { body: { name: 'T2', total_slots: 4, location_id: counter2.id } });
+    // source_location_id says which dibba the piece is taken from (otherwise the system picks one).
+    const piece = (tray, d, weight, fromBox) => call(addPiece, {
+      params: { id: tray.id }, body: { product_master_id: d.id, weight, source_location_id: fromBox.id },
+    });
+    await piece(tray1, maleRing, 5.1, boxD1);
+    await piece(tray1, maleRing, 4.8, boxD1);
+    await piece(tray1, ladiesRing, 2.5, boxD1);
+    await piece(tray2, maleRing, 5.0, boxD1);
+    await piece(tray2, kundal, 3.1, boxD2);
+    console.log('✅ Trays T1 (Counter C1) and T2 (Counter C2) filled; the same design is on both counters');
+
+    // Karigar: the Necklace Set has no final quantity, so it is issued as it is and the finished
+    // pieces will later be received back into the same stock row.
+    const lot = await Item.findOne({ where: { tenant_id: tenant.id, product_master_id: necklaceSet.id } });
+    await call(createManufacturingOrder, {
+      body: { karigar_name: 'Ramesh Karigar', product_master_id: necklaceSet.id, issued_weight: 120, expected_pieces: 6, source_item_id: lot.id, notes: 'Demo order' },
+    });
+    console.log('✅ Necklace Set issued to Ramesh Karigar (receive it from the Karigar screen)');
   }
 
   console.log('\n🎉 Demo data ready. Login with admin@demo.test / Admin@123');
+  console.log('   Open Storage Map to see the hierarchy, Find Stock to search, Display Trays for T1 / T2.');
   process.exit(0);
 }
 

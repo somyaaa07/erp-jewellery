@@ -73,33 +73,52 @@ export default function Supplier() {
     } catch (err) { toast.error(err.response?.data?.error || 'Failed'); }
   };
 
+  // Pick the design (which also fixes the category); the quantity and the purchase weight land in
+  // the wholesale store. No HUID at this stage.
   const receiveIntoInventory = async (purchase) => {
     const purchaseLocations = locations.filter((l) => l.branch_id === purchase.branch_id);
     if (purchaseLocations.length === 0) { toast.error('Create a storage location for this branch first'); return; }
     if (products.length === 0) { toast.error('Create at least one design under Designs & Categories first'); return; }
 
-    const productList = products.map((p) => `${p.id}: ${p.product_name} (${p.design_code})`).join('\n');
-    const productMasterId = prompt(`Which design is this stock? Enter the product ID:\n${productList}`);
+    const productList = products.map((p) => `${p.id}: ${p.Category?.name || 'No category'} - ${p.product_name} (${p.design_code})`).join('\n');
+    const productMasterId = prompt(`Which design is this stock? Enter the design ID:\n${productList}`);
     if (!productMasterId) return;
 
-    const isBulk = confirm('Is this a bulk lot of identical pieces? Press Cancel for a single unique piece.');
-    let itemPayload = {
-      product_master_id: productMasterId,   // stock lands in the branch's Wholesale Store automatically
-      mode: isBulk ? 'BULK' : 'PIECE',
-    };
-
-    if (isBulk) {
-      const totalPieces = prompt('Total pieces:');
-      itemPayload.total_pieces = totalPieces;
-      itemPayload.total_gross_weight = purchase.gross_weight;
-      itemPayload.total_net_weight = purchase.gross_weight;
-    } else {
-      itemPayload.gross_weight = purchase.gross_weight;
+    const piecesInput = prompt('Quantity (number of pieces) received? (0 if bulk/scrap)', '0');
+    if (piecesInput === null) return;
+    const pieces = parseInt(piecesInput, 10);
+    if (Number.isNaN(pieces) || pieces < 0) {
+      toast.error('Pieces must be a valid non-negative number');
+      return;
     }
+
+    const defaultGross = Number(purchase.gross_weight || 0);
+    const netWeightInput = prompt(
+      `Net metal weight in grams? For plain gold/silver, keep gross weight. For studded/enamel items, enter actual net metal weight:\nDefault: ${defaultGross}g`,
+      String(defaultGross)
+    );
+    if (netWeightInput === null) return;
+    const netWeight = parseFloat(netWeightInput);
+    if (Number.isNaN(netWeight) || netWeight <= 0) {
+      toast.error('Net weight must be a positive number');
+      return;
+    }
+    if (netWeight > defaultGross + 0.0001) {
+      toast.error(`Net weight (${netWeight}g) cannot exceed gross weight (${defaultGross}g)`);
+      return;
+    }
+
+    const itemPayload = {
+      product_master_id: productMasterId,   // stock lands in the branch's Wholesale Store automatically
+      mode: 'BULK',
+      total_pieces: pieces,
+      total_gross_weight: defaultGross,
+      total_net_weight: Number(netWeight.toFixed(3)),
+    };
 
     try {
       const res = await api.post(`/purchases/${purchase.id}/receive-into-inventory`, { items: [itemPayload] });
-      toast.success(`${res.data.items_created.length} item(s) added to inventory`);
+      toast.success(`${res.data.items_created.length} item(s) added to wholesale stock`);
       load();
     } catch (err) { toast.error(err.response?.data?.error || 'Failed'); }
   };
@@ -118,7 +137,7 @@ export default function Supplier() {
         <p>${r.metal_type} &mdash; ${r.gross_weight} g &mdash; Tunch: ${r.tunch_percentage ?? 'pending'}% &mdash; Pure (24K eq.): ${r.pure_weight_24k_equivalent ?? '-'} g</p>
         <h4>Amount (${r.gst_note})</h4>
         <p>Subtotal: ₹${r.subtotal_amount}<br/>GST charged: ₹${r.tax_amount}<br/>Reverse-charge GST (payable by us): ₹${r.reverse_charge_gst_amount}<br/><b>Total payable to supplier: ₹${r.total_amount}</b></p>
-        <script>window.print()<\/script></body></html>`);
+        <script>window.print()</script></body></html>`);
       w.document.close();
     } catch (err) { toast.error(err.response?.data?.error || 'Could not load receipt'); }
   };

@@ -16,6 +16,7 @@
 // otherwise it is RETAIL (this replaces the old channel-based rule).
 import db from '../models/index.js';
 import { AppError } from '../middlewares/errorHandler.js';
+import { releaseTrayPieceForSale } from './displayTrayController.js';
 import { computeItemPrice } from '../utils/pricingEngine.js';
 
 const SALE_SOURCES = ['TRAY', 'WHOLESALE'];
@@ -113,8 +114,14 @@ export const createSale = async (req, res, next) => {
         const bucketGross = source === 'TRAY' ? Number(item.BulkItem.tray_gross_weight) : Number(item.BulkItem.total_gross_weight);
         const bucketNet = source === 'TRAY' ? Number(item.BulkItem.tray_net_weight) : Number(item.BulkItem.total_net_weight);
 
-        if (bucketPieces <= 0) {
+        // Wholesale is weight-wise, so stock is "available" while it has weight, even when no
+        // piece count is tracked. The legacy tray bucket is still counted in pieces.
+        const hasStock = source === 'WHOLESALE' ? bucketGross > 0 : bucketPieces > 0;
+        if (!hasStock) {
           throw new AppError(`Item ${item.id} has no stock in the ${source === 'TRAY' ? 'display tray' : 'wholesale store'} to sell from`, 409);
+        }
+        if (source === 'WHOLESALE' && bucketPieces <= 0 && !line.weight_removed) {
+          throw new AppError(`Item ${item.id} is tracked by weight only - enter the weight (grams) to sell`, 400);
         }
 
         if (source === 'WHOLESALE' && line.weight_removed) {
@@ -185,6 +192,7 @@ export const createSale = async (req, res, next) => {
 
       // ---- Inventory update: sale reduces exactly the bucket it was sold from ----
       if (item.mode === 'BULK') {
+        const piecesTrackedBefore = item.BulkItem.grandTotalPieces() > 0;
         if (source === 'TRAY') {
           item.BulkItem.tray_pieces = Number(item.BulkItem.tray_pieces) - quantity;
           item.BulkItem.tray_gross_weight = Number(item.BulkItem.tray_gross_weight) - grossRemoved;
@@ -198,18 +206,23 @@ export const createSale = async (req, res, next) => {
         }
         await item.BulkItem.save({ transaction: t });
 
-        if (item.BulkItem.grandTotalPieces() <= 0 || item.BulkItem.grandTotalGrossWeight() <= 0.0005) {
+        // A lot counted in pieces is sold out when its pieces run out; a weight-only lot is
+        // sold out when its weight runs out.
+        if ((piecesTrackedBefore && item.BulkItem.grandTotalPieces() <= 0) || item.BulkItem.grandTotalGrossWeight() <= 0.0005) {
           item.status = 'SOLD';
           await item.save({ transaction: t, userId: req.user.id });
         }
       } else {
         item.status = 'SOLD';
         await item.save({ transaction: t, userId: req.user.id });
+        // If this piece sits in a display tray slot, free the slot and record the release date.
+        await releaseTrayPieceForSale(item.id, sale.id, req.user.id, t);
       }
 
       await StockMovement.create({
         tenant_id: req.scope.tenant_id, branch_id, item_id: item.id, movement_type: 'SALE',
-        quantity_change: -quantity, weight_change: -(item.mode === 'BULK' ? netRemoved : (b.net_weight || 0)),
+        bucket: item.mode === 'BULK' ? source : (item.is_tray_display ? 'TRAY' : 'WHOLESALE'),
+        quantity_change: -quantity, weight_change: -(item.mode === 'BULK' ? grossRemoved : (b.net_weight || 0)),
         reference_type: 'SALE', reference_id: sale.id, created_by: req.user.id,
       }, { transaction: t });
     }

@@ -25,6 +25,14 @@ export default (sequelize, DataTypes) => {
       allowNull: false,
       defaultValue: 'GENERAL',
     },
+    // What kind of physical container this is. Independent of the tree level, so the business
+    // can nest as deep as it needs (Safe > Box > Sub-box > Tray ...). COUNTER is a selling counter
+    // where display trays are placed.
+    container_type: {
+      type: DataTypes.ENUM('SAFE', 'BOX', 'TRAY', 'COUNTER', 'SHELF', 'OTHER'),
+      allowNull: false,
+      defaultValue: 'OTHER',
+    },
     // Weight of the box/tray itself when empty (grams). Just for reference (e.g. tallying a
     // scale reading of the whole box) - never added to or subtracted from item stock totals.
     empty_weight: { type: DataTypes.DECIMAL(10, 3), allowNull: false, defaultValue: 0 },

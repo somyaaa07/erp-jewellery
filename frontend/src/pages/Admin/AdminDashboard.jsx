@@ -28,21 +28,26 @@ export default function AdminDashboard() {
 
   return (
     <div>
-      <h1 style={{ marginBottom: 20 }}>Admin Dashboard</h1>
+      <div className="page-header">
+        <div>
+          <h1>Admin Dashboard</h1>
+          <p className="page-subtitle">A quick snapshot across stock, sales and rates.</p>
+        </div>
+      </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 16, marginBottom: 20 }}>
+      <div className="stat-grid">
         {cards.map((c) => (
-          <div className="card" key={c.label}>
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{c.label}</div>
-            <div style={{ fontSize: 22, fontWeight: 700 }}>{c.value}</div>
+          <div className="stat" key={c.label}>
+            <div className="stat-label">{c.label}</div>
+            <div className="stat-value">{c.value}</div>
           </div>
         ))}
       </div>
 
       {summary?.latest_gold_rates?.length > 0 && (
-        <div className="card" style={{ marginBottom: 20 }}>
-          <h3 style={{ marginBottom: 12 }}>Latest Gold/Silver Rates</h3>
-          <div style={{ display: 'flex', gap: 20 }}>
+        <div className="card">
+          <div className="card-head"><h3>Latest Gold/Silver Rates</h3></div>
+          <div className="card-body" style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
             {summary.latest_gold_rates.map((r) => (
               <div key={r.id}>{r.metal_type} {r.purity}: <strong>₹{r.rate_per_gram}/g</strong></div>
             ))}
@@ -51,9 +56,9 @@ export default function AdminDashboard() {
       )}
 
       <div className="card">
-        <h3 style={{ marginBottom: 12 }}>Low Stock Alerts</h3>
-        {lowStock.length === 0 ? <p style={{ color: 'var(--text-muted)', fontSize: 14 }}>No low-stock items right now.</p> : (
-          <table>
+        <div className="card-head"><h3>Low Stock Alerts</h3></div>
+        {lowStock.length === 0 ? <p className="card-body muted" style={{ fontSize: 14 }}>No low-stock items right now.</p> : (
+          <div className="table-wrap"><table>
             <thead><tr><th>Item</th><th>Pieces Left</th><th>Threshold</th></tr></thead>
             <tbody>
               {lowStock.map((i) => (
@@ -64,19 +69,19 @@ export default function AdminDashboard() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
       </div>
 
       <div className="card">
-        <h3>Quick Links</h3>
-        <div style={{ display: 'flex', gap: 12, marginTop: 8, flexWrap: 'wrap' }}>
-          <Link className="btn" to="/inventory/designs">Design Master</Link>
-          <Link className="btn" to="/inventory/gold-rates">Gold Rate</Link>
-          <Link className="btn" to="/inventory/pricing">Pricing</Link>
-          <Link className="btn" to="/inventory/items">Inventory</Link>
-          <Link className="btn" to="/pos/billing">Billing</Link>
-          <Link className="btn" to="/admin/reports">Reports</Link>
+        <div className="card-head"><h3>Quick Links</h3></div>
+        <div className="card-body" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+          <Link className="btn btn-secondary" to="/inventory/designs">Design Master</Link>
+          <Link className="btn btn-secondary" to="/inventory/gold-rates">Gold Rate</Link>
+          <Link className="btn btn-secondary" to="/inventory/pricing">Pricing</Link>
+          <Link className="btn btn-secondary" to="/inventory/items">Inventory</Link>
+          <Link className="btn btn-secondary" to="/pos/billing">Billing</Link>
+          <Link className="btn btn-secondary" to="/admin/reports">Reports</Link>
         </div>
       </div>
     </div>

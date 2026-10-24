@@ -2,10 +2,10 @@ import React, { useEffect, useState } from 'react';
 import api from '../../api/axios';
 import { toast } from 'react-toastify';
 
-const TABS = ['Tray Transfer', 'Reservations', 'Repairs & Damage', 'Stock Adjustment'];
+const TABS = ['Reservations', 'Repairs & Damage', 'Stock Adjustment'];
 
 export default function StockOps() {
-  const [tab, setTab] = useState('Tray Transfer');
+  const [tab, setTab] = useState('Reservations');
   const [items, setItems] = useState([]);
   const [reservations, setReservations] = useState([]);
   const [repairs, setRepairs] = useState([]);
@@ -22,26 +22,6 @@ export default function StockOps() {
     api.get('/stock-adjustments').then((res) => setAdjustments(res.data));
   };
   useEffect(load, []);
-
-  // Tray Transfer: move stock between the wholesale store and the display tray.
-  const [trayForm, setTrayForm] = useState({ item_id: '', direction: 'to-tray', quantity_pieces: '', weight_grams: '' });
-  const selectedTrayItem = items.find((i) => String(i.id) === String(trayForm.item_id));
-
-  const submitTrayMove = async (e) => {
-    e.preventDefault();
-    try {
-      const body = {};
-      if (selectedTrayItem?.mode === 'BULK') {
-        if (trayForm.quantity_pieces) body.quantity_pieces = Number(trayForm.quantity_pieces);
-        else if (trayForm.weight_grams) body.weight_grams = Number(trayForm.weight_grams);
-      }
-      const path = trayForm.direction === 'to-tray' ? 'move-to-tray' : 'move-to-wholesale';
-      await api.post(`/items/${trayForm.item_id}/${path}`, body);
-      toast.success(trayForm.direction === 'to-tray' ? 'Moved to tray' : 'Moved back to wholesale');
-      setTrayForm({ ...trayForm, quantity_pieces: '', weight_grams: '' });
-      load();
-    } catch (err) { toast.error(err.response?.data?.error || 'Move failed'); }
-  };
 
   const createReservation = async (e) => {
     e.preventDefault();
@@ -70,76 +50,12 @@ export default function StockOps() {
   return (
     <div>
       <h1>Stock Operations</h1>
+      <p style={{ color: 'var(--text-muted)', marginTop: -10 }}>Display trays are managed on the Display Trays page.</p>
       <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
         {TABS.map((t) => (
-          <button
-            key={t}
-            className="btn"
-            style={{
-              background: tab === t ? 'var(--primary)' : 'var(--border-strong)',
-              color: tab === t ? '#FFFFFF' : 'var(--text-muted)',
-            }}
-            onClick={() => setTab(t)}
-          >
-            {t}
-          </button>
+          <button key={t} className={`btn ${tab === t ? '' : 'btn-secondary'}`} onClick={() => setTab(t)}>{t}</button>
         ))}
       </div>
-
-      {tab === 'Tray Transfer' && (
-        <>
-          <form className="card" onSubmit={submitTrayMove}>
-            <h3>Move stock between Wholesale Store and Display Tray</h3>
-            <div className="form-group"><label>Item</label>
-              <select value={trayForm.item_id} onChange={(e) => setTrayForm({ ...trayForm, item_id: e.target.value })} required>
-                <option value="">Select item</option>
-                {items.map((i) => <option key={i.id} value={i.id}>{i.ProductMaster?.product_name} ({i.ProductMaster?.design_code})</option>)}
-              </select>
-            </div>
-            <div className="form-group"><label>Direction</label>
-              <select value={trayForm.direction} onChange={(e) => setTrayForm({ ...trayForm, direction: e.target.value })}>
-                <option value="to-tray">Wholesale → Tray</option>
-                <option value="to-wholesale">Tray → Wholesale</option>
-              </select>
-            </div>
-            {selectedTrayItem?.mode === 'BULK' && (
-              <>
-                <div className="form-group"><label>Pieces to move</label>
-                  <input type="number" min="1" value={trayForm.quantity_pieces} onChange={(e) => setTrayForm({ ...trayForm, quantity_pieces: e.target.value, weight_grams: '' })} />
-                </div>
-                <div className="form-group"><label>...or weight to move (g)</label>
-                  <input type="number" step="0.001" value={trayForm.weight_grams} onChange={(e) => setTrayForm({ ...trayForm, weight_grams: e.target.value, quantity_pieces: '' })} />
-                </div>
-              </>
-            )}
-            {selectedTrayItem?.mode === 'PIECE' && <p style={{ color: 'var(--text-muted)' }}>Single piece - the whole piece moves.</p>}
-            <button className="btn" type="submit">Move</button>
-          </form>
-          <div className="card">
-            <table>
-              <thead><tr><th>Item</th><th>Wholesale (pcs / g)</th><th>Tray (pcs / g)</th></tr></thead>
-              <tbody>
-                {items.map((i) => (
-                  <tr key={i.id}>
-                    <td>{i.ProductMaster?.product_name} ({i.ProductMaster?.design_code})</td>
-                    {i.mode === 'BULK' ? (
-                      <>
-                        <td>{i.BulkItem?.total_pieces} / {Number(i.BulkItem?.total_gross_weight).toFixed(3)}</td>
-                        <td>{i.BulkItem?.tray_pieces} / {Number(i.BulkItem?.tray_gross_weight).toFixed(3)}</td>
-                      </>
-                    ) : (
-                      <>
-                        <td>{i.is_tray_display ? '—' : '1 piece'}</td>
-                        <td>{i.is_tray_display ? '1 piece' : '—'}</td>
-                      </>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
 
       {tab === 'Reservations' && (
         <>

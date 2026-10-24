@@ -7,6 +7,9 @@ export default (sequelize, DataTypes) => {
     order_number: { type: DataTypes.STRING, allowNull: false },
     karigar_name: { type: DataTypes.STRING, allowNull: false },
     product_master_id: { type: DataTypes.INTEGER, allowNull: false },
+    // The wholesale lot (unknown quantity) this order was issued from. Finished goods are received
+    // back into this same lot, so stock is never created twice.
+    source_item_id: { type: DataTypes.INTEGER, allowNull: true },
     raw_material_id: { type: DataTypes.INTEGER, allowNull: true },
     issued_weight: { type: DataTypes.DECIMAL(10, 3), allowNull: false },
     expected_pieces: { type: DataTypes.INTEGER, allowNull: true },

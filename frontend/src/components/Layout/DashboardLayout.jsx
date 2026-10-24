@@ -21,6 +21,7 @@ const ICONS = {
   location: 'M12 21s-7-5.5-7-11a7 7 0 1 1 14 0c0 5.5-7 11-7 11z M12 10h.01',
   design: 'M12 3l2.5 5 5.5.8-4 3.9.9 5.5L12 15.6 7.1 18.2l.9-5.5-4-3.9L9.5 8z',
   box: 'M21 8l-9-5-9 5 9 5 9-5zM3 8v8l9 5 9-5V8',
+  tray: 'M4 7h16v10H4zM2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7z M7 11h2v2H7z M11 11h2v2h-2z M15 11h2v2h-2z',
   rate: 'M3 17l6-6 4 4 8-8M21 7v5h-5',
   pricing: 'M20.6 13.4L12 22l-9-9V3h10l7.6 7.6a2 2 0 0 1 0 2.8z M7.5 7.5h.01',
   transfer: 'M4 8h12l-4-4M20 16H8l4 4',
@@ -57,6 +58,10 @@ const NAV_BY_ROLE = {
       links: [
         { to: '/inventory/items', label: 'Stock', icon: 'box' },
         { to: '/inventory/designs', label: 'Designs & Categories', icon: 'design' },
+        { to: '/inventory/storage-map', label: 'Storage Map', icon: 'location' },
+        { to: '/inventory/find', label: 'Find Stock', icon: 'box' },
+        { to: '/inventory/display-trays', label: 'Display Trays', icon: 'tray' },
+        { to: '/inventory/daily-stock-report', label: 'Daily Stock Report', icon: 'reports' },
         { to: '/inventory/locations', label: 'Storage Locations', icon: 'location' },
         { to: '/inventory/transfers', label: 'Branch Transfers', icon: 'transfer' },
         { to: '/inventory/stock-ops', label: 'Stock Operations', icon: 'ops' },
@@ -109,6 +114,10 @@ const NAV_BY_ROLE = {
       links: [
         { to: '/inventory/items', label: 'Stock', icon: 'box' },
         { to: '/inventory/designs', label: 'Designs & Categories', icon: 'design' },
+        { to: '/inventory/storage-map', label: 'Storage Map', icon: 'location' },
+        { to: '/inventory/find', label: 'Find Stock', icon: 'box' },
+        { to: '/inventory/display-trays', label: 'Display Trays', icon: 'tray' },
+        { to: '/inventory/daily-stock-report', label: 'Daily Stock Report', icon: 'reports' },
         { to: '/inventory/locations', label: 'Storage Locations', icon: 'location' },
         { to: '/inventory/transfers', label: 'Branch Transfers', icon: 'transfer' },
         { to: '/inventory/stock-ops', label: 'Stock Operations', icon: 'ops' },
@@ -140,11 +149,8 @@ const NAV_BY_ROLE = {
           children: [
             { to: '/admin/staff', label: 'Dashboard', end: true },
             { to: '/admin/staff/directory', label: 'Staff Directory' },
-            { to: '/admin/staff/add', label: 'Add Staff' },
             { to: '/admin/staff/attendance', label: 'Attendance' },
             { to: '/admin/staff/leaves', label: 'Leave Management' },
-            { to: '/admin/staff/roles', label: 'Roles & Permissions' },
-            { to: '/admin/staff/activity-logs', label: 'Activity Logs' },
           ],
         },
       ],
@@ -159,7 +165,13 @@ const NAV_BY_ROLE = {
         { to: '/pos/customers', label: 'Customers', icon: 'customers' },
       ],
     },
-    { section: 'Inventory', links: [{ to: '/inventory/items', label: 'Stock', icon: 'box' }] },
+    {
+      section: 'Inventory',
+      links: [
+        { to: '/inventory/items', label: 'Stock', icon: 'box' },
+        { to: '/inventory/find', label: 'Find Stock', icon: 'box' },
+      ],
+    },
   ],
   KARIGAR_INCHARGE: [
     { section: 'Workshop', links: [{ to: '/karigar', label: 'Manufacturing', icon: 'karigar' }] },
@@ -174,7 +186,7 @@ const TITLES = [
   ['/admin/reports', 'Reports'],
   ['/admin/staff/directory', 'Staff Directory'],
   ['/admin/staff/add', 'Add Staff'],
-  ['/admin/staff/attendance', 'Attendance'],
+  ['/admin/staff/attendance', 'Attendance Management'],
   ['/admin/staff/leaves', 'Leave Management'],
   ['/admin/staff/roles', 'Roles & Permissions'],
   ['/admin/staff/activity-logs', 'Activity Logs'],
@@ -183,6 +195,10 @@ const TITLES = [
   ['/inventory/items/new', 'Add Stock'],
   ['/inventory/items', 'Stock'],
   ['/inventory/designs', 'Designs & Categories'],
+  ['/inventory/storage-map', 'Storage Map'],
+  ['/inventory/find', 'Find Stock'],
+  ['/inventory/display-trays', 'Display Trays'],
+  ['/inventory/daily-stock-report', 'Daily Stock Report'],
   ['/inventory/locations', 'Storage Locations'],
   ['/inventory/gold-rates', 'Metal Rates'],
   ['/inventory/pricing', 'Pricing Rules'],
@@ -204,6 +220,7 @@ export default function DashboardLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState({
     'Staff Management': location.pathname.startsWith('/admin/staff'),
   });
@@ -229,6 +246,22 @@ export default function DashboardLayout() {
     return match ? match[1] : 'Jewellery ERP';
   }, [location.pathname]);
 
+  // Which nav group the current page sits in
+  const crumbSection = useMemo(() => {
+    for (const group of sections) {
+      for (const link of group.links) {
+        if (link.children) {
+          if (link.children.some((c) => (c.end ? location.pathname === c.to : location.pathname.startsWith(c.to)))) {
+            return link.label;
+          }
+        } else if (link.end ? location.pathname === link.to : location.pathname.startsWith(link.to)) {
+          return group.section;
+        }
+      }
+    }
+    return null;
+  }, [sections, location.pathname]);
+
   const handleLogout = () => {
     logout();
     navigate('/login', { replace: true });
@@ -239,7 +272,7 @@ export default function DashboardLayout() {
   });
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${collapsed ? 'collapsed' : ''}`}>
       {mobileOpen && <div className="scrim" onClick={() => setMobileOpen(false)} />}
 
       <aside className={`sidebar ${mobileOpen ? 'open' : ''}`}>
@@ -254,7 +287,7 @@ export default function DashboardLayout() {
         <div className="sidebar-user">
           <div className="avatar">{initials(user?.name)}</div>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {user?.name || 'User'}
             </div>
             <div className="subtle" style={{ fontSize: 11 }}>{titleCase(user?.role)}</div>
@@ -279,6 +312,7 @@ export default function DashboardLayout() {
                         className={`nav-group-btn ${isOpen ? 'open' : ''} ${isChildActive ? 'has-active-child' : ''}`}
                         onClick={() => toggleGroup(link.label)}
                         aria-expanded={isOpen}
+                        title={collapsed ? link.label : undefined}
                       >
                         <Icon d={ICONS[link.icon] || ICONS.box} />
                         <span>{link.label}</span>
@@ -310,6 +344,7 @@ export default function DashboardLayout() {
                     to={link.to}
                     end={link.end}
                     className={({ isActive }) => (isActive ? 'active' : '')}
+                    title={collapsed ? link.label : undefined}
                   >
                     <Icon d={ICONS[link.icon] || ICONS.box} />
                     <span>{link.label}</span>
@@ -321,7 +356,18 @@ export default function DashboardLayout() {
         </nav>
 
         <div className="sidebar-footer">
-          <button type="button" className="btn btn-ghost btn-block" onClick={handleLogout}>
+          <button
+            type="button"
+            className="sidebar-collapse"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
+          </button>
+          <button type="button" className="btn btn-ghost btn-block" onClick={handleLogout} title="Sign out">
             <Icon d={ICONS.logout} />
             <span>Sign out</span>
           </button>
@@ -330,19 +376,33 @@ export default function DashboardLayout() {
 
       <div className="main-area">
         <header className="topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="topbar-heading">
             <button
               type="button"
               className="sidebar-toggle"
               onClick={() => setMobileOpen((v) => !v)}
               aria-label="Toggle navigation"
+              aria-expanded={mobileOpen}
             >
               ☰
             </button>
-            <span className="topbar-title">{pageTitle}</span>
+            <div className="topbar-titles">
+              {crumbSection && (
+                <div className="breadcrumbs" aria-label="Breadcrumb">
+                  <span>{crumbSection}</span>
+                  <span className="sep">/</span>
+                  <span>{pageTitle}</span>
+                </div>
+              )}
+              <span className="topbar-title">{pageTitle}</span>
+            </div>
           </div>
           <div className="topbar-meta">
-            <span>{today}</span>
+            <span className="topbar-date">{today}</span>
+            <span className="topbar-chip">
+              <span className="avatar">{initials(user?.name)}</span>
+              <span>{user?.name || 'User'}</span>
+            </span>
           </div>
         </header>
 

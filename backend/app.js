@@ -19,6 +19,11 @@ import locationRoutes from './src/routes/locationRoutes.js';
 import categoryRoutes from './src/routes/categoryRoutes.js';
 import productMasterRoutes from './src/routes/productMasterRoutes.js';
 import itemRoutes from './src/routes/itemRoutes.js';
+import openingStockRoutes from './src/routes/openingStockRoutes.js';
+import displayTrayRoutes from './src/routes/displayTrayRoutes.js';
+import dailyStockReportRoutes from './src/routes/dailyStockReportRoutes.js';
+import inventorySearchRoutes from './src/routes/inventorySearchRoutes.js';
+import uploadRoutes from './src/routes/uploadRoutes.js';
 
 // Phase 2 - Gold / Material
 import goldRateRoutes from './src/routes/goldRateRoutes.js';
@@ -82,6 +87,11 @@ app.use('/api/locations', locationRoutes);
 app.use('/api/categories', categoryRoutes);
 app.use('/api/products', productMasterRoutes);
 app.use('/api/items', itemRoutes);
+app.use('/api/opening-stock', openingStockRoutes);
+app.use('/api/display-trays', displayTrayRoutes);
+app.use('/api/daily-stock-report', dailyStockReportRoutes);
+app.use('/api/inventory-search', inventorySearchRoutes);
+app.use('/api/uploads', uploadRoutes);
 
 // Phase 2
 app.use('/api/gold-rates', goldRateRoutes);

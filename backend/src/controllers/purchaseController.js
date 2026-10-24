@@ -1,5 +1,5 @@
 // controllers/purchaseController.js (redesigned)
-// Supplier -> Purchase (invoice) -> Purchase Items -> Inventory, jaisa roadmap me socha tha.
+// Supplier -> Purchase (invoice) -> Purchase Items -> Inventory, as planned in the roadmap.
 //
 // Raw material purchase is GOLD/SILVER only, and every purchase now carries a GST type:
 //   WITH_GST    - total_amount owed to supplier = subtotal + tax (as before).
@@ -10,7 +10,7 @@
 //                 supplier's point of view).
 import db from '../models/index.js';
 import { AppError } from '../middlewares/errorHandler.js';
-import { createItemInternal } from './itemController.js';
+import { createItemInternal, resolveWholesaleHome } from './itemController.js';
 
 const { sequelize, Purchase, PurchaseItem, SupplierLedger, Supplier, Item, ProductMaster, Location } = db;
 
@@ -125,7 +125,7 @@ export const verifyTunch = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
-// items: [{ product_master_id, mode, location_id, total_pieces, total_gross_weight, total_net_weight, purity, ... }]
+// items: [{ product_master_id, total_pieces, total_gross_weight, total_net_weight (optional), purity (optional) }]
 export const receiveIntoInventory = async (req, res, next) => {
   const t = await sequelize.transaction();
   try {
@@ -161,12 +161,49 @@ export const receiveIntoInventory = async (req, res, next) => {
         if (!wholesaleStore) {
           throw new AppError('This branch has no Wholesale Store yet - run backfill-storage for the branch first', 409);
         }
-        itemPayload.location_id = wholesaleStore.id;
+        // Into the chosen box, else the box the design is already in, else the store itself.
+        itemPayload.location_id = await resolveWholesaleHome({
+          tenant_id: req.scope.tenant_id, branch_id: purchase.branch_id,
+          product_master_id: itemPayload.product_master_id, preferred: itemPayload.box_location_id || null,
+        }, t);
       }
       // Raw purchase stock is always wholesale stock; never enters via the tray directly.
       itemPayload.channel = 'WHOLESALE';
       itemPayload.is_tray_display = false;
       delete itemPayload.tray_pieces;
+
+      // Wholesale stock is a BULK lot tracked by pieces AND weight. HUID is not stored on a
+      // lot (HUID belongs to individual pieces on a display tray).
+      itemPayload.mode = 'BULK';
+      delete itemPayload.huid_code;
+
+      const rawPieces = Number(itemPayload.total_pieces ?? 0);
+      if (!Number.isFinite(rawPieces) || rawPieces < 0) {
+        throw new AppError('Quantity (pieces) must be a non-negative number', 400);
+      }
+      itemPayload.total_pieces = Math.floor(rawPieces);
+
+      const grossWt = Number(itemPayload.total_gross_weight ?? itemPayload.gross_weight ?? 0);
+      if (!Number.isFinite(grossWt) || grossWt <= 0) {
+        throw new AppError('Gross weight (grams) is required and must be greater than 0', 400);
+      }
+
+      const rawNet = (itemPayload.total_net_weight !== undefined && itemPayload.total_net_weight !== null && itemPayload.total_net_weight !== '')
+        ? itemPayload.total_net_weight
+        : ((itemPayload.net_weight !== undefined && itemPayload.net_weight !== null && itemPayload.net_weight !== '')
+            ? itemPayload.net_weight
+            : grossWt);
+      const netWt = Number(rawNet);
+      if (!Number.isFinite(netWt) || netWt <= 0) {
+        throw new AppError('Net weight (grams) must be greater than 0', 400);
+      }
+      if (netWt > grossWt + 0.0001) {
+        throw new AppError(`Net weight (${netWt}g) cannot exceed gross weight (${grossWt}g)`, 400);
+      }
+
+      itemPayload.total_gross_weight = Number(grossWt.toFixed(3));
+      itemPayload.total_net_weight = Number(netWt.toFixed(3));
+      itemPayload.less_weight = Math.max(0, Number((grossWt - netWt).toFixed(3)));
 
       const product = await ProductMaster.findOne({ where: { id: itemPayload.product_master_id, tenant_id: req.scope.tenant_id }, transaction: t });
       if (!product) throw new AppError(`Invalid product_master_id: ${itemPayload.product_master_id}`, 404);
@@ -186,9 +223,9 @@ export const receiveIntoInventory = async (req, res, next) => {
 
       await PurchaseItem.create({
         purchase_id: purchase.id, product_master_id: product.id,
-        quantity: itemPayload.mode === 'BULK' ? itemPayload.total_pieces : 1,
-        gross_weight: itemPayload.mode === 'BULK' ? itemPayload.total_gross_weight : itemPayload.gross_weight,
-        net_weight: itemPayload.mode === 'BULK' ? itemPayload.total_net_weight : (itemPayload.gross_weight - (itemPayload.less_weight || 0)),
+        quantity: itemPayload.total_pieces,
+        gross_weight: itemPayload.total_gross_weight,
+        net_weight: itemPayload.total_net_weight,
         purity: itemPayload.purity || product.default_purity,
         rate_used: itemPayload.rate_used || null,
         amount: itemPayload.amount || null,

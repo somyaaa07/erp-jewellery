@@ -31,7 +31,9 @@ export default function ItemForm() {
   const [branches, setBranches] = useState([]);
   const [selectedBranch, setSelectedBranch] = useState('');
   const [categories, setCategories] = useState([]);
-  const [mode, setMode] = useState('BULK');
+  // Wholesale stock is a lot tracked by quantity (pieces) and weight (grams), with no HUID.
+  // Individual pieces with HUID are added on the Display Trays screen.
+  const mode = 'BULK';
   const [loadError, setLoadError] = useState('');
 
   // ---- Step 1: design lookup ----
@@ -44,7 +46,7 @@ export default function ItemForm() {
 
   // ---- Step 2: the lot ----
   const [form, setForm] = useState({
-    location_id: '', huid_code: '', low_stock_threshold: '',
+    location_id: '', low_stock_threshold: '',
     total_pieces: '', total_gross_weight: '', total_net_weight: '',
     gross_weight: '', less_weight: '', purity: '',
     source_type: 'DIRECT_ENTRY',
@@ -311,7 +313,7 @@ export default function ItemForm() {
             is billed at the retail price; selling from the wholesale box is billed at the wholesale price.
           </p>
           {locations.length === 0 && (
-            <p className="field-hint" style={{ color: '#dc2626' }}>
+            <p className="field-hint" style={{ color: 'var(--danger)' }}>
               This branch has no Wholesale Store yet. Create one on the Locations page (type: Wholesale Store),
               or ask an admin to run backfill-storage for this branch.
             </p>
@@ -348,14 +350,6 @@ export default function ItemForm() {
             </div>
 
             <div className="form-group">
-              <label>Inventory mode</label>
-              <select value={mode} onChange={(e) => setMode(e.target.value)}>
-                <option value="BULK">Bulk lot — merges with existing stock</option>
-                <option value="PIECE">Single piece — unique serial</option>
-              </select>
-            </div>
-
-            <div className="form-group">
               <label>Source</label>
               <select
                 value={form.source_type}
@@ -364,16 +358,6 @@ export default function ItemForm() {
                 <option value="DIRECT_ENTRY">Direct entry (opening or manual stock)</option>
                 <option value="SUPPLIER_PURCHASE">Supplier purchase</option>
               </select>
-            </div>
-
-            <div className="form-group">
-              <label>HUID code</label>
-              <input
-                maxLength={6}
-                value={form.huid_code}
-                onChange={(e) => setForm({ ...form, huid_code: e.target.value })}
-                placeholder="6 characters, single pieces only"
-              />
             </div>
 
             <div className="form-group">
@@ -390,12 +374,11 @@ export default function ItemForm() {
           {mode === 'BULK' ? (
             <div className="form-grid">
               <div className="form-group">
-                <label>Total pieces *</label>
+                <label>Quantity (pieces)</label>
                 <input
-                  type="number" min="1"
+                  type="number" step="1" min="0"
                   value={form.total_pieces}
                   onChange={(e) => setForm({ ...form, total_pieces: e.target.value })}
-                  required
                 />
               </div>
               <div className="form-group">
@@ -408,21 +391,21 @@ export default function ItemForm() {
                 />
               </div>
               <div className="form-group">
-                <label>Total net weight (g) *</label>
+                <label>Total net weight (g)</label>
                 <input
                   type="number" step="0.001" min="0"
                   value={form.total_net_weight}
                   onChange={(e) => setForm({ ...form, total_net_weight: e.target.value })}
-                  required
+                  placeholder="Same as gross if empty"
                 />
               </div>
               <div className="form-group">
-                <label>Low stock alert at</label>
+                <label>Low stock alert at (g)</label>
                 <input
-                  type="number" min="0"
+                  type="number" min="0" step="0.001"
                   value={form.low_stock_threshold}
                   onChange={(e) => setForm({ ...form, low_stock_threshold: e.target.value })}
-                  placeholder="pieces"
+                  placeholder="grams"
                 />
               </div>
             </div>

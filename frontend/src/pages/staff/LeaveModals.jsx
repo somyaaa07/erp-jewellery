@@ -533,23 +533,23 @@ export function LeaveDetailsModal({
   onCancelClick,
   canCancel = false,
 }) {
-  if (!leave) return null;
-
-  const staff = leave.StaffProfile;
-  const leaveType = leave.LeaveType;
-  const branch = leave.Branch;
-  const isCancelled = leave.status === 'CANCELLED';
-
   // Parse yearly deductions if cross-year
   const yearlyDeductions = useMemo(() => {
-    if (!leave.yearly_deductions) return null;
+    if (!leave?.yearly_deductions) return null;
     if (typeof leave.yearly_deductions === 'object') return leave.yearly_deductions;
     try {
       return JSON.parse(leave.yearly_deductions);
     } catch {
       return null;
     }
-  }, [leave.yearly_deductions]);
+  }, [leave?.yearly_deductions]);
+
+  if (!leave) return null;
+
+  const staff = leave.StaffProfile;
+  const leaveType = leave.LeaveType;
+  const branch = leave.Branch;
+  const isCancelled = leave.status === 'CANCELLED';
 
   return (
     <Modal

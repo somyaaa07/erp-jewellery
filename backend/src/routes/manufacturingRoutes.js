@@ -9,6 +9,7 @@ router.use(auth, tenantScope);
 
 router.post('/', rbac('KARIGAR_EDIT'), controller.createManufacturingOrder);
 router.get('/', rbac('KARIGAR_VIEW'), controller.listManufacturingOrders);
+router.patch('/:id/cancel', rbac('KARIGAR_EDIT'), controller.cancelManufacturingOrder);
 router.patch('/:id/receive', rbac('KARIGAR_EDIT'), controller.receiveManufacturingOrder);
 
 export default router;

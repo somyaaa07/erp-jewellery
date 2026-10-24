@@ -258,7 +258,7 @@ export default function TenantsDashboard() {
                 </td>
                 <td>
                   {t.status === 'ACTIVE'
-                    ? <button className="btn" style={{ background: 'var(--warning)', color: '#FFFFFF' }} onClick={() => updateStatus(t.id, 'SUSPENDED')}>Suspend</button>
+                    ? <button className="btn" style={{ background: 'var(--warning)', borderColor: 'var(--warning)', color: '#fff' }} onClick={() => updateStatus(t.id, 'SUSPENDED')}>Suspend</button>
                     : <button className="btn" onClick={() => updateStatus(t.id, 'ACTIVE')}>Activate</button>}
                   {' '}
                   <button className="btn" onClick={() => setAdminModalTenant(t)}>+ Admin Login</button>
@@ -278,11 +278,13 @@ export default function TenantsDashboard() {
       )}
 
       <style>{`
+        /* Modal + credential styles local to this screen. Colours come from the shared tokens, and the
+           old global overrides of .icon-btn / .btn-ghost / .btn-secondary are scoped so they no longer
+           restyle those buttons everywhere else in the app. */
         .modal-overlay {
           position: fixed;
           inset: 0;
-          background: rgba(36, 26, 53, 0.6);
-          backdrop-filter: blur(2px);
+          background: rgba(48, 41, 31, 0.48);
           display: flex;
           align-items: center;
           justify-content: center;
@@ -292,11 +294,13 @@ export default function TenantsDashboard() {
         .modal-panel {
           background: var(--surface);
           border: 1px solid var(--border);
-          border-radius: 12px;
+          border-radius: var(--radius-lg);
           width: 100%;
           max-width: 440px;
+          max-height: calc(100vh - 32px);
+          overflow-y: auto;
           padding: 24px;
-          box-shadow: 0 16px 40px rgba(36, 26, 53, 0.15);
+          box-shadow: var(--shadow-lg);
         }
         .modal-header {
           display: flex;
@@ -306,54 +310,31 @@ export default function TenantsDashboard() {
         }
         .modal-header h2 {
           margin: 0;
-          font-size: 18px;
-          color: var(--heading);
+          font-size: 20px;
         }
         .modal-subtitle {
           margin: 4px 0 0;
           font-size: 13px;
           color: var(--text-muted);
         }
-        .icon-btn {
-          background: none;
-          border: none;
+        .modal-panel .icon-btn {
           font-size: 22px;
           line-height: 1;
-          cursor: pointer;
-          color: var(--text-subtle);
-          padding: 0 4px;
+          padding: 0 6px;
         }
-        .icon-btn:hover { color: var(--heading); }
         .password-row {
           display: flex;
           gap: 6px;
         }
         .password-row input { flex: 1; }
-        .btn-ghost {
-          background: var(--surface-2);
+        .password-row .btn-ghost {
+          background: var(--surface-3);
           border: 1px solid var(--border);
-          border-radius: 6px;
           padding: 6px 10px;
           font-size: 12px;
-          cursor: pointer;
-          white-space: nowrap;
-          color: var(--heading);
+          color: var(--text);
         }
-        .btn-ghost:hover { background: var(--surface-3); }
-        .btn-secondary {
-          background: var(--surface);
-          border: 1px solid var(--border);
-          border-radius: 6px;
-          padding: 8px 14px;
-          cursor: pointer;
-          color: var(--heading);
-        }
-        .field-hint {
-          display: block;
-          font-size: 12px;
-          color: var(--text-subtle);
-          margin-top: 4px;
-        }
+        .password-row .btn-ghost:hover { background: var(--primary-soft); }
         .field-error {
           display: block;
           font-size: 12px;
@@ -363,9 +344,9 @@ export default function TenantsDashboard() {
         .input-error { border-color: var(--danger) !important; }
         .server-error {
           background: var(--danger-soft);
-          color: var(--danger);
-          border: 1px solid #F5C8C3;
-          border-radius: 6px;
+          color: #7a231f;
+          border: 1px solid #eec3be;
+          border-radius: var(--radius-sm);
           padding: 10px 12px;
           font-size: 13px;
           margin-bottom: 12px;
@@ -375,6 +356,7 @@ export default function TenantsDashboard() {
           justify-content: flex-end;
           gap: 8px;
           margin-top: 20px;
+          flex-wrap: wrap;
         }
         .credential-list {
           display: flex;
@@ -386,25 +368,27 @@ export default function TenantsDashboard() {
           display: flex;
           align-items: center;
           justify-content: space-between;
+          gap: 10px;
           background: var(--surface-2);
           border: 1px solid var(--border);
-          border-radius: 8px;
+          border-radius: var(--radius-sm);
           padding: 10px 12px;
         }
         .credential-label {
           display: block;
           font-size: 11px;
           text-transform: uppercase;
-          letter-spacing: 0.04em;
+          letter-spacing: 0.06em;
           color: var(--text-subtle);
         }
         .credential-value {
           display: block;
           font-size: 14px;
-          color: var(--heading);
+          color: var(--text);
           margin-top: 2px;
+          overflow-wrap: anywhere;
         }
-        .credential-mono { font-family: 'SFMono-Regular', Consolas, monospace; }
+        .credential-mono { font-family: var(--font-mono); }
       `}</style>
     </div>
   );

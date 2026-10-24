@@ -1,5 +1,5 @@
 // models/stockMovement.js
-// Central ledger - har stock-affecting action (purchase, transfer, sale, return, adjustment,
+// Central ledger - every stock-affecting action (purchase, transfer, sale, return, adjustment,
 // repair) writes a row here. Movement reports and the "last moved" slow/dead-stock view are built from it.
 export default (sequelize, DataTypes) => {
   const StockMovement = sequelize.define('StockMovement', {
@@ -16,6 +16,9 @@ export default (sequelize, DataTypes) => {
       ),
       allowNull: false,
     },
+    // Which physical bucket this movement touched. The Daily Stock Report (weight-wise) only
+    // counts WHOLESALE movements.
+    bucket: { type: DataTypes.ENUM('WHOLESALE', 'TRAY'), allowNull: false, defaultValue: 'WHOLESALE' },
     quantity_change: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     weight_change: { type: DataTypes.DECIMAL(10, 3), allowNull: false, defaultValue: 0 },
     from_location_id: { type: DataTypes.INTEGER, allowNull: true },

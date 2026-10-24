@@ -10,6 +10,7 @@ router.use(auth, tenantScope);
 router.post('/', rbac('INVENTORY_EDIT'), controller.createProductMaster);
 router.get('/', rbac('INVENTORY_VIEW'), controller.listProductMasters);
 router.get('/lookup', rbac('INVENTORY_VIEW'), controller.lookupProductMaster);
+router.get('/:id/instances', rbac('INVENTORY_VIEW'), controller.getDesignInstances);
 router.patch('/:id', rbac('INVENTORY_EDIT'), controller.updateProductMaster);
 
 export default router;

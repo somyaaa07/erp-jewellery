@@ -26,6 +26,16 @@ export default (sequelize, DataTypes) => {
     calculated_avg_net_weight: { type: DataTypes.DECIMAL(10, 4), allowNull: true },
 
     // ---- Tray/display bucket ----
+    // CONFIRMED: the pieces/weight are real, counted stock (zero here means really zero).
+    // UNKNOWN: the design is stored here but its quantity is not finalised yet (for example it
+    //          is waiting to go to a karigar). Zero in the numbers does NOT mean zero stock.
+    // ISSUED_TO_KARIGAR: the unknown-quantity lot has been handed to a karigar and finished
+    //          goods are still to come back into this same lot.
+    quantity_status: {
+      type: DataTypes.ENUM('CONFIRMED', 'UNKNOWN', 'ISSUED_TO_KARIGAR'),
+      allowNull: false,
+      defaultValue: 'CONFIRMED',
+    },
     tray_pieces: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     tray_gross_weight: { type: DataTypes.DECIMAL(10, 3), allowNull: false, defaultValue: 0 },
     tray_net_weight: { type: DataTypes.DECIMAL(10, 3), allowNull: false, defaultValue: 0 },

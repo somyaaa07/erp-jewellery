@@ -49,6 +49,11 @@ export default function Billing() {
     return (source === 'TRAY') === Boolean(item.is_tray_display) ? 1 : 0;
   };
   const availableGramsOf = (item) => Number(item.BulkItem?.total_gross_weight || 0);
+  // Wholesale lots are weight-wise: no piece count, sold by grams only.
+  const isWeightOnly = (item) => (
+    item.mode === 'BULK' && source === 'WHOLESALE'
+    && Number(item.BulkItem?.total_pieces || 0) <= 0 && availableGramsOf(item) > 0
+  );
   const bucketPriceOf = (item) => item.bucket_pricing?.[bucketKey] || null;
   const unitPriceOf = (item) => Number(bucketPriceOf(item)?.final_price || 0);
   const priceErrorOf = (item) => bucketPriceOf(item)?.error || null;
@@ -56,7 +61,7 @@ export default function Billing() {
   const visibleItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return items.filter((i) => {
-      if (availableOf(i) <= 0) return false;
+      if (availableOf(i) <= 0 && !isWeightOnly(i)) return false;
       if (!q) return true;
       return [
         i.ProductMaster?.product_name,
@@ -107,7 +112,9 @@ export default function Billing() {
       if (!item) return null;
       const pieces = Number(item.BulkItem?.total_pieces || 0);
       const perPieceGross = pieces ? availableGramsOf(item) / pieces : 0;
-      const estimate = perPieceGross ? (unitPriceOf(item) / perPieceGross) * Number(grams) : 0;
+      let estimate = 0;
+      if (pieces > 0) estimate = perPieceGross ? (unitPriceOf(item) / perPieceGross) * Number(grams) : 0;
+      else if (availableGramsOf(item) > 0) estimate = (unitPriceOf(item) / availableGramsOf(item)) * Number(grams); // weight-only lot: price per gram
       return { item, qty: 1, grams: Number(grams), unitPrice: estimate, lineTotal: estimate };
     });
     return [...pieceLines, ...gramLines].filter(Boolean);
@@ -204,7 +211,7 @@ export default function Billing() {
                     <th>Item</th>
                     <th>Purity</th>
                     <th className="num">Available</th>
-                    <th className="num">Price / piece</th>
+                    <th className="num">Price / piece or gram</th>
                     <th className="num" style={{ width: 110 }}>Qty</th>
                     {source === 'WHOLESALE' && <th className="num" style={{ width: 120 }}>or Grams</th>}
                   </tr>
@@ -213,6 +220,7 @@ export default function Billing() {
                   {visibleItems.map((i) => {
                     const priceError = priceErrorOf(i);
                     const available = availableOf(i);
+                    const weightOnly = isWeightOnly(i);
                     return (
                       <tr key={i.id}>
                         <td>
@@ -225,23 +233,27 @@ export default function Billing() {
                           </div>
                         </td>
                         <td>{i.MetalDetail?.purity || '—'}</td>
-                        <td className="num">{available}</td>
+                        <td className="num">{weightOnly ? grams(availableGramsOf(i)) : available}</td>
                         <td className="num">
                           {priceError
                             ? <span className="badge red" title={priceError}>No price</span>
-                            : <strong>{money(unitPriceOf(i))}</strong>}
+                            : (weightOnly
+                              ? <><strong>{money(unitPriceOf(i) / availableGramsOf(i), { decimals: 2 })}</strong> <span className="cell-sub">per g</span></>
+                              : <strong>{money(unitPriceOf(i))}</strong>)}
                         </td>
                         <td className="num">
-                          <input
-                            className="qty-input"
-                            type="number"
-                            min="0"
-                            max={available}
-                            disabled={Boolean(priceError)}
-                            value={cart[i.id] ?? ''}
-                            placeholder="0"
-                            onChange={(e) => setQty(i, e.target.value)}
-                          />
+                          {weightOnly ? '—' : (
+                            <input
+                              className="qty-input"
+                              type="number"
+                              min="0"
+                              max={available}
+                              disabled={Boolean(priceError)}
+                              value={cart[i.id] ?? ''}
+                              placeholder="0"
+                              onChange={(e) => setQty(i, e.target.value)}
+                            />
+                          )}
                         </td>
                         {source === 'WHOLESALE' && (
                           <td className="num">

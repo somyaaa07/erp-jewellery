@@ -11,19 +11,25 @@
 // there out of the wholesale bucket (see moveToTray below). That move is a real transfer:
 // wholesale bucket goes down, tray bucket goes up.
 //
+// A wholesale BULK lot is tracked by pieces (quantity) AND weight. Weight is required; the
+// piece count is optional (defaults to 0). HUID is never stored on a wholesale lot - HUID
+// belongs to individual pieces on a display tray (see displayTrayController).
+//
 // PIECE mode (unique HUID/serial pieces) always creates its own row, because each one is a
 // physically unique piece and must not be merged. A PIECE item is either sitting in the
 // wholesale store or on the tray - never both - tracked via `is_tray_display` + `location_id`.
 import db from '../models/index.js';
+import { loadLocations, subtreeIds } from '../utils/locationTree.js';
 import { AppError } from '../middlewares/errorHandler.js';
 import { generateBarcodeValue, generateSku, generateQrDataUrl, buildItemQrUrl } from '../utils/barcodeGenrator.js';
 import { computeItemPrice, computeChannelPrice, getItemChannel } from '../utils/pricingEngine.js';
 
 const {
   sequelize, Item, BulkItem, PieceItem, MetalDetail, StoneDetail, ItemImage,
-  Location, StockTransfer, ProductMaster, Category, StockMovement,
+  Location, StockTransfer, ProductMaster, Category, StockMovement, DisplayTrayItem,
 } = db;
 const MAX_IMAGES = 5;
+const round3 = (n) => Number(Number(n || 0).toFixed(3));
 
 // Same design + same location = same row. Tray display is a separate bucket inside that one
 // row (BulkItem.tray_*), not a separate row - a fresh purchase always merges into the
@@ -36,6 +42,65 @@ async function findExistingBulkItem({ tenant_id, branch_id, location_id, product
     include: [BulkItem, MetalDetail],
     transaction,
   });
+}
+
+// The wholesale lot of one design, anywhere inside a branch's Wholesale Store (the store, its
+// boxes, sub-boxes ...). One design may sit in several boxes, so this picks the lot that can
+// cover `needWeight` (the one in `preferLocationId` first when given), or else the biggest one.
+// Lots whose quantity is unknown or issued to a karigar are never picked.
+export async function findWholesaleLot({
+  tenant_id, branch_id, product_master_id, needWeight = 0, preferLocationId = null,
+}, transaction) {
+  const store = await Location.findOne({ where: { tenant_id, branch_id, storage_type: 'WHOLESALE_STORE' }, transaction });
+  if (!store) return null;
+  const all = await loadLocations(tenant_id, branch_id, transaction);
+  const ids = subtreeIds(store.id, all);
+  const lots = await Item.findAll({
+    where: { tenant_id, branch_id, location_id: ids, product_master_id, mode: 'BULK', status: 'IN_STOCK' },
+    include: [BulkItem, MetalDetail],
+    transaction,
+  });
+  const usable = lots.filter((l) => l.BulkItem && l.BulkItem.quantity_status === 'CONFIRMED');
+  if (!usable.length) return null;
+  if (preferLocationId) {
+    const preferred = usable.find((l) => l.location_id === Number(preferLocationId));
+    if (preferred) return preferred;
+  }
+  const weightOf = (l) => Number(l.BulkItem.total_gross_weight);
+  const enough = usable.filter((l) => weightOf(l) + 0.0005 >= needWeight).sort((x, y) => weightOf(x) - weightOf(y));
+  if (enough.length) return enough[0];
+  return usable.sort((x, y) => weightOf(y) - weightOf(x))[0];
+}
+
+// Where new wholesale stock of a design should land. If the caller picked a box inside the
+// Wholesale Store, that box is used. Otherwise the box where the design already is (so stock
+// joins its existing lot instead of creating a second one), and finally the store itself.
+export async function resolveWholesaleHome({ tenant_id, branch_id, product_master_id, preferred = null }, transaction) {
+  const store = await Location.findOne({ where: { tenant_id, branch_id, storage_type: 'WHOLESALE_STORE' }, transaction });
+  if (!store) throw new AppError('This branch has no Wholesale Store yet', 409);
+  const all = await loadLocations(tenant_id, branch_id, transaction);
+  const ids = subtreeIds(store.id, all);
+  if (preferred) {
+    if (!ids.includes(Number(preferred))) throw new AppError('The selected box is not inside the Wholesale Store', 400);
+    return Number(preferred);
+  }
+  const lot = await Item.findOne({
+    where: { tenant_id, branch_id, location_id: ids, product_master_id, mode: 'BULK', status: 'IN_STOCK' },
+    order: [['id', 'ASC']], transaction,
+  });
+  return lot ? lot.location_id : store.id;
+}
+
+// The box used when a design is created without choosing one. Created on first use.
+export async function ensureDefaultBox({ tenant_id, branch_id }, transaction) {
+  const store = await Location.findOne({ where: { tenant_id, branch_id, storage_type: 'WHOLESALE_STORE' }, transaction });
+  if (!store) throw new AppError('This branch has no Wholesale Store yet', 409);
+  const [box] = await Location.findOrCreate({
+    where: { tenant_id, branch_id, parent_id: store.id, name: 'Unallocated' },
+    defaults: { level: store.level + 1, storage_type: 'GENERAL', container_type: 'BOX', empty_weight: 0 },
+    transaction,
+  });
+  return box;
 }
 
 // Storage is single-channel now: every new item is WHOLESALE stock by default. `channel` is
@@ -80,6 +145,8 @@ export async function createItemInternal(payload, { transaction, userId }) {
     source_type, source_reference_id,
     channel: rawChannel, is_wholesale, is_retail, is_tray_display,
     status, mode,
+    movement_reference_type, movement_date, movement_bucket, sku_override,
+    quantity_unknown,
   } = payload;
 
   const channel = resolveIncomingChannel({ channel: rawChannel, is_wholesale, is_retail });
@@ -96,6 +163,18 @@ export async function createItemInternal(payload, { transaction, userId }) {
 
   const effectivePurity = purity || product.default_purity;
 
+  // Net weight defaults to gross, pieces default to 0, and a HUID is never kept on a lot.
+  const bulkPieces = Number(total_pieces || 0);
+  const bulkGross = round3(total_gross_weight || 0);
+  const bulkNet = round3(
+    total_net_weight !== undefined && total_net_weight !== null && total_net_weight !== ''
+      ? total_net_weight
+      : (total_gross_weight || 0)
+  );
+  const lotHuid = mode === 'BULK' ? null : huid_code;
+  const movementRef = movement_reference_type || source_type || 'DIRECT_ENTRY';
+  const movementTimestamps = movement_date ? { createdAt: movement_date, updatedAt: movement_date } : {};
+
   // ---- THE FIX: in BULK mode, find existing stock and merge into it instead of creating a new row ----
   if (mode === 'BULK') {
     const existing = await findExistingBulkItem(
@@ -104,8 +183,9 @@ export async function createItemInternal(payload, { transaction, userId }) {
     );
 
     if (existing) {
-      if (!total_pieces || !total_gross_weight || !total_net_weight) {
-        throw new AppError('total_pieces, total_gross_weight, total_net_weight required for BULK mode', 400);
+      if (quantity_unknown) return existing; // the design is already stored here, nothing to add
+      if (!(bulkGross > 0)) {
+        throw new AppError('Weight (grams) is required and must be greater than 0', 400);
       }
 
       // Fresh stock always lands in the WHOLESALE bucket, never on the tray directly - moving
@@ -114,18 +194,22 @@ export async function createItemInternal(payload, { transaction, userId }) {
         assertCapacity(location, {
           currentPieces: Number(existing.BulkItem.total_pieces),
           currentWeight: Number(existing.BulkItem.total_gross_weight),
-          incomingPieces: Number(total_pieces),
-          incomingWeight: Number(total_gross_weight),
+          incomingPieces: bulkPieces,
+          incomingWeight: bulkGross,
         });
       }
 
-      existing.BulkItem.total_pieces = Number(existing.BulkItem.total_pieces) + Number(total_pieces);
-      existing.BulkItem.total_gross_weight = Number(existing.BulkItem.total_gross_weight) + Number(total_gross_weight);
-      existing.BulkItem.total_net_weight = Number(existing.BulkItem.total_net_weight) + Number(total_net_weight);
+      existing.BulkItem.total_pieces = Number(existing.BulkItem.total_pieces) + bulkPieces;
+      existing.BulkItem.total_gross_weight = round3(Number(existing.BulkItem.total_gross_weight) + bulkGross);
+      existing.BulkItem.total_net_weight = round3(Number(existing.BulkItem.total_net_weight) + bulkNet);
+      // A real quantity has arrived, so an "unknown quantity" placeholder becomes confirmed stock.
+      if (existing.BulkItem.quantity_status === 'UNKNOWN') existing.BulkItem.quantity_status = 'CONFIRMED';
       await existing.BulkItem.save({ transaction });
 
       if (existing.MetalDetail) {
-        existing.MetalDetail.gross_weight = Number(existing.MetalDetail.gross_weight) + Number(total_gross_weight);
+        existing.MetalDetail.gross_weight = round3(Number(existing.MetalDetail.gross_weight) + bulkGross);
+        const incomingLess = bulkGross > bulkNet ? (bulkGross - bulkNet) : (Number(less_weight) || 0);
+        existing.MetalDetail.less_weight = round3(Number(existing.MetalDetail.less_weight || 0) + incomingLess);
         await existing.MetalDetail.save({ transaction });
       }
 
@@ -134,23 +218,24 @@ export async function createItemInternal(payload, { transaction, userId }) {
 
       await StockMovement.create({
         tenant_id, branch_id, item_id: existing.id, movement_type: source_type === 'SUPPLIER_PURCHASE' ? 'PURCHASE' : 'ADJUSTMENT',
-        quantity_change: Number(total_pieces), weight_change: Number(total_gross_weight),
-        to_location_id: location_id, reference_type: source_type || 'DIRECT_ENTRY', reference_id: source_reference_id || null,
-        created_by: userId || null,
-      }, { transaction });
+        bucket: 'WHOLESALE',
+        quantity_change: bulkPieces, weight_change: bulkGross,
+        to_location_id: location_id, reference_type: movementRef, reference_id: source_reference_id || null,
+        created_by: userId || null, ...movementTimestamps,
+      }, { transaction, silent: false });
 
       return existing;
     }
   }
 
   let sku = null;
-  if (mode === 'PIECE') sku = generateSku();
-  const barcodeSeedWeight = mode === 'BULK' ? total_gross_weight : gross_weight;
+  if (mode === 'PIECE') sku = sku_override || generateSku();
+  const barcodeSeedWeight = mode === 'BULK' ? bulkGross : gross_weight;
   const barcode_value = generateBarcodeValue({ sku: sku || `BULK-${Date.now()}`, grossWeight: barcodeSeedWeight, purity: effectivePurity });
 
   const item = await Item.create({
     tenant_id, branch_id, location_id, product_master_id, mode,
-    huid_code: huid_code || null,
+    huid_code: lotHuid || null,
     barcode_value,
     low_stock_threshold: low_stock_threshold || null,
     status: status || 'IN_STOCK',
@@ -159,9 +244,10 @@ export async function createItemInternal(payload, { transaction, userId }) {
     channel,
     is_wholesale: channel === 'WHOLESALE',
     is_retail: channel === 'RETAIL',
-    // Every new item - BULK or PIECE - starts out in the wholesale store, never on the tray.
-    // It only reaches the tray via an explicit move-to-tray action afterwards.
-    is_tray_display: false,
+    // Wholesale lots always start in the wholesale store. The only thing that creates stock
+    // directly on a tray is the Display Trays screen, which adds one individual piece
+    // (PIECE mode) per slot and passes is_tray_display = true.
+    is_tray_display: mode === 'PIECE' && is_tray_display === true,
     last_moved_at: new Date(),
   }, { transaction, userId });
 
@@ -169,14 +255,15 @@ export async function createItemInternal(payload, { transaction, userId }) {
   await item.update({ qr_code_data_url }, { transaction });
 
   if (mode === 'BULK') {
-    if (!total_pieces || !total_gross_weight || !total_net_weight) {
-      throw new AppError('total_pieces, total_gross_weight, total_net_weight required for BULK mode', 400);
+    if (!quantity_unknown && !(bulkGross > 0)) {
+      throw new AppError('Weight (grams) is required and must be greater than 0', 400);
     }
-    if (location.storage_type === 'WHOLESALE_STORE') {
-      assertCapacity(location, { incomingPieces: Number(total_pieces), incomingWeight: Number(total_gross_weight) });
+    if (location.storage_type === 'WHOLESALE_STORE' && !quantity_unknown) {
+      assertCapacity(location, { incomingPieces: bulkPieces, incomingWeight: bulkGross });
     }
     await BulkItem.create({
-      item_id: item.id, total_pieces, total_gross_weight, total_net_weight,
+      item_id: item.id, total_pieces: bulkPieces, total_gross_weight: bulkGross, total_net_weight: bulkNet,
+      quantity_status: quantity_unknown ? 'UNKNOWN' : 'CONFIRMED',
       tray_pieces: 0, tray_gross_weight: 0, tray_net_weight: 0,
     }, { transaction });
   } else {
@@ -184,10 +271,14 @@ export async function createItemInternal(payload, { transaction, userId }) {
     await PieceItem.create({ item_id: item.id, sku, gross_weight, less_weight: less_weight || 0 }, { transaction });
   }
 
+  const calculatedLess = mode === 'BULK'
+    ? (bulkGross > bulkNet ? round3(bulkGross - bulkNet) : (Number(less_weight) || 0))
+    : (Number(less_weight) || 0);
+
   await MetalDetail.create({
     item_id: item.id, metal_type: product.metal_type, purity: effectivePurity,
-    gross_weight: mode === 'BULK' ? total_gross_weight : gross_weight,
-    less_weight: less_weight || 0,
+    gross_weight: mode === 'BULK' ? bulkGross : gross_weight,
+    less_weight: calculatedLess,
     base_core_weight: product.metal_type === 'BANDHEL' ? base_core_weight : null,
     precious_overlay_weight: product.metal_type === 'BANDHEL' ? precious_overlay_weight : null,
   }, { transaction });
@@ -206,10 +297,11 @@ export async function createItemInternal(payload, { transaction, userId }) {
   await StockMovement.create({
     tenant_id, branch_id, item_id: item.id,
     movement_type: source_type === 'SUPPLIER_PURCHASE' ? 'PURCHASE' : 'ADJUSTMENT',
-    quantity_change: mode === 'BULK' ? Number(total_pieces) : 1,
-    weight_change: mode === 'BULK' ? Number(total_gross_weight) : Number(gross_weight),
-    to_location_id: location_id, reference_type: source_type || 'DIRECT_ENTRY', reference_id: source_reference_id || null,
-    created_by: userId || null,
+    bucket: movement_bucket || 'WHOLESALE',
+    quantity_change: mode === 'BULK' ? bulkPieces : 1,
+    weight_change: mode === 'BULK' ? bulkGross : Number(gross_weight),
+    to_location_id: location_id, reference_type: movementRef, reference_id: source_reference_id || null,
+    created_by: userId || null, ...movementTimestamps,
   }, { transaction });
 
   return item;
@@ -266,7 +358,7 @@ export async function computeBucketPricing(item) {
     const wPieces = Number(item.BulkItem.total_pieces || 0);
     const tPieces = Number(item.BulkItem.tray_pieces || 0);
 
-    if (wPieces > 0) {
+    if (wPieces > 0 || Number(item.BulkItem.total_gross_weight || 0) > 0) {
       try {
         result.wholesale = await computeItemPrice(
           bucketView(item, wPieces, item.BulkItem.total_gross_weight, item.BulkItem.total_net_weight),
@@ -362,10 +454,28 @@ export const listItems = async (req, res, next) => {
       ));
     }
 
+    // Pieces of each design currently sitting in display tray slots (Display Trays screen).
+    // Shown on the wholesale lot of the same design as its "on tray" counter. This is for
+    // display only: the individual tray pieces are the sellable items, so it is never added
+    // to the lot's own stock.
+    const trayWhere = { tenant_id: req.scope.tenant_id, status: 'ON_DISPLAY' };
+    if (req.scope.branch_id) trayWhere.branch_id = req.scope.branch_id;
+    const onDisplay = await DisplayTrayItem.findAll({ where: trayWhere, attributes: ['branch_id', 'product_master_id', 'weight'] });
+    const displayByDesign = {};
+    onDisplay.forEach((d) => {
+      const key = `${d.branch_id}:${d.product_master_id}`;
+      if (!displayByDesign[key]) displayByDesign[key] = { pieces: 0, weight: 0 };
+      displayByDesign[key].pieces += 1;
+      displayByDesign[key].weight += Number(d.weight);
+    });
+
     // Show live prices on the list view - wholesale bucket priced at wholesale rate, tray
     // bucket (if any stock is on display) priced at retail rate.
     const withPricing = await Promise.all(items.map(async (item) => {
       const json = item.toJSON();
+      const onTray = displayByDesign[`${item.branch_id}:${item.product_master_id}`];
+      json.display_tray_pieces = onTray ? onTray.pieces : 0;
+      json.display_tray_weight = onTray ? Number(onTray.weight.toFixed(3)) : 0;
       json.channel = getItemChannel(item);
       json.pricing = await computeChannelPrice(item);
       json.bucket_pricing = await computeBucketPricing(item);
@@ -442,11 +552,11 @@ export const lowStockAlerts = async (req, res, next) => {
     if (req.scope.branch_id) where.branch_id = req.scope.branch_id;
 
     const items = await Item.findAll({ where, include: [{ model: BulkItem, required: true }, { model: ProductMaster, include: [Category] }] });
-    // Low stock is judged on the grand total (wholesale + tray combined) - stock sitting on the
-    // tray is still stock, it just happens to be on display right now.
+    // Low stock is judged on the grand total weight (wholesale + tray combined).
+    // Wholesale is weight-wise, so the threshold is in grams.
     const lowStock = items.filter((i) => (
       i.low_stock_threshold != null && i.BulkItem
-      && (Number(i.BulkItem.total_pieces) + Number(i.BulkItem.tray_pieces || 0)) <= i.low_stock_threshold
+      && i.BulkItem.grandTotalGrossWeight() <= Number(i.low_stock_threshold)
     ));
     res.json(lowStock);
   } catch (err) { next(err); }
