@@ -11,12 +11,20 @@ export default (sequelize, DataTypes) => {
     purity: { type: DataTypes.STRING, allowNull: false }, // '22K','18K','24K','92.5'
     rate_per_gram: { type: DataTypes.DECIMAL(10, 2), allowNull: false },
     created_by: { type: DataTypes.INTEGER, allowNull: true },
+    is_locked: { type: DataTypes.BOOLEAN, defaultValue: false },
+    locked_by: { type: DataTypes.INTEGER, allowNull: true },
+    locked_at: { type: DataTypes.DATE, allowNull: true },
+    correction_reason: { type: DataTypes.STRING, allowNull: true },
   }, {
     tableName: 'gold_rates',
     indexes: [{ fields: ['tenant_id', 'metal_type', 'purity', 'rate_date'] }],
   });
 
-  GoldRate.associate = () => {};
+  GoldRate.associate = (models) => {
+    GoldRate.belongsTo(models.User, { foreignKey: 'created_by', as: 'creator' });
+    GoldRate.belongsTo(models.User, { foreignKey: 'locked_by', as: 'locker' });
+    GoldRate.belongsTo(models.Branch, { foreignKey: 'branch_id' });
+  };
 
   return GoldRate;
 };

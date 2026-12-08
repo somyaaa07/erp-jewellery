@@ -9,6 +9,11 @@ export default (sequelize, DataTypes) => {
     address: { type: DataTypes.STRING, allowNull: true },
     gstin: { type: DataTypes.STRING, allowNull: true },
     opening_balance: { type: DataTypes.DECIMAL(14, 2), defaultValue: 0 },
+    current_balance: { type: DataTypes.DECIMAL(14, 2), defaultValue: 0 },
+    credit_limit: { type: DataTypes.DECIMAL(14, 2), defaultValue: 0 },
+    pan_number: { type: DataTypes.STRING(20), allowNull: true },
+    id_proof_type: { type: DataTypes.STRING(30), allowNull: true }, // AADHAAR, VOTER_ID, PASSPORT, DRIVING_LICENSE
+    id_proof_number: { type: DataTypes.STRING(50), allowNull: true },
     is_active: { type: DataTypes.BOOLEAN, defaultValue: true },
   }, {
     tableName: 'customers',
@@ -19,6 +24,8 @@ export default (sequelize, DataTypes) => {
     Customer.hasMany(models.Sale, { foreignKey: 'customer_id' });
     Customer.hasMany(models.StockReservation, { foreignKey: 'reserved_for_customer_id' });
     Customer.hasMany(models.RepairOrder, { foreignKey: 'customer_id' });
+    Customer.hasMany(models.OldGoldEntry, { foreignKey: 'customer_id' });
+    Customer.hasMany(models.SaleReturn, { foreignKey: 'customer_id' });
   };
 
   return Customer;

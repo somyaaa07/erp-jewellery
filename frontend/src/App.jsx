@@ -33,7 +33,7 @@ const StaffRolesPermissions = lazy(() => import('./pages/staff/StaffRolesPermiss
 const Locations = lazy(() => import('./pages/inventory/Location'));
 const DesignMaster = lazy(() => import('./pages/inventory/DesignMaster'));
 const DesignDetails = lazy(() => import('./pages/inventory/DesignDetails'));
-const GoldRate = lazy(() => import('./pages/inventory/GoldRate'));
+const GoldRate = lazy(() => import('./pages/inventory/DailyRate'));
 const Pricing = lazy(() => import('./pages/inventory/Pricing'));
 const ItemList = lazy(() => import('./pages/inventory/ItemList'));
 const ItemForm = lazy(() => import('./pages/inventory/ItemForm'));
@@ -47,9 +47,12 @@ const FindStock = lazy(() => import('./pages/inventory/FindStock'));
 
 // Purchasing, POS & Karigar
 const Supplier = lazy(() => import('./pages/purchasing/Supplier'));
-const Billing = lazy(() => import('./pages/pos/Billing'));
+const Billing = lazy(() => import('./pages/pos/POSBilling'));
 const Customers = lazy(() => import('./pages/pos/Customers'));
-const Invoices = lazy(() => import('./pages/pos/Invoices'));
+const Invoices = lazy(() => import('./pages/pos/SalesList'));
+const SaleDetail = lazy(() => import('./pages/pos/SaleDetail'));
+const ReturnExchange = lazy(() => import('./pages/pos/ReturnExchange'));
+const InvoicePrint = lazy(() => import('./pages/pos/InvoicePrint'));
 const Manufacturing = lazy(() => import('./pages/karigar/Manufacturing'));
 
 function HomeRedirect() {
@@ -181,11 +184,23 @@ export default function App() {
             <Route path="/pos/billing" element={
               <ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'SALESMAN']}><Billing /></ProtectedRoute>
             } />
-            <Route path="/pos/customers" element={
-              <ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'SALESMAN']}><Customers /></ProtectedRoute>
-            } />
             <Route path="/pos/invoices" element={
               <ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'SALESMAN']}><Invoices /></ProtectedRoute>
+            } />
+            <Route path="/pos/sales" element={
+              <ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'SALESMAN']}><Invoices /></ProtectedRoute>
+            } />
+            <Route path="/pos/sales/:id" element={
+              <ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'SALESMAN']}><SaleDetail /></ProtectedRoute>
+            } />
+            <Route path="/pos/invoices/:id/print" element={
+              <ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'SALESMAN']}><InvoicePrint /></ProtectedRoute>
+            } />
+            <Route path="/pos/returns" element={
+              <ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'SALESMAN']}><ReturnExchange /></ProtectedRoute>
+            } />
+            <Route path="/pos/customers" element={
+              <ProtectedRoute allowedRoles={['ADMIN', 'MANAGER', 'SALESMAN']}><Customers /></ProtectedRoute>
             } />
 
             {/* Manufacturing */}

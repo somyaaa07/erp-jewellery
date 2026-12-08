@@ -25,6 +25,7 @@ export default (sequelize, DataTypes) => {
     SaleItem.belongsTo(models.Sale, { foreignKey: 'sale_id' });
     SaleItem.belongsTo(models.Item, { foreignKey: 'item_id' });
     SaleItem.hasOne(models.PriceSnapshot, { foreignKey: 'sale_item_id' });
+    SaleItem.hasMany(models.SaleReturnItem, { foreignKey: 'sale_item_id' });
   };
 
   return SaleItem;

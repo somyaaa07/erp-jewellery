@@ -8,6 +8,9 @@ const router = express.Router();
 router.use(auth, tenantScope);
 
 router.post('/', rbac('RATE_LOCK'), controller.addGoldRate);
+router.post('/lock', rbac('RATE_LOCK'), controller.lockDailyRates);
+router.post('/correct', rbac('RATE_LOCK'), controller.correctDailyRate);
+router.get('/status', rbac('INVENTORY_VIEW'), controller.getRateStatus);
 router.get('/', rbac('INVENTORY_VIEW'), controller.listGoldRates);
 router.get('/today', rbac('INVENTORY_VIEW'), controller.todaysRates);
 

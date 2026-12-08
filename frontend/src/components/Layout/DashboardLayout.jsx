@@ -30,6 +30,7 @@ const ICONS = {
   pos: 'M6 2h12l1 6H5zM5 8v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M9 13h6',
   customers: 'M17 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.9',
   invoice: 'M8 2h8a2 2 0 0 1 2 2v18l-3-2-3 2-3-2-3 2V4a2 2 0 0 1 2-2zM9 8h6M9 12h6',
+  return: 'M9 14L4 9l5-5M4 9h11a4 4 0 0 1 4 4v2',
   karigar: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9l-3.7 3.8z',
   reports: 'M3 3v18h18M7 15V9M12 17V5M17 15v-6',
   tenants: 'M3 21h18M5 21V7l7-4 7 4v14M10 21v-5h4v5',
@@ -79,6 +80,7 @@ const NAV_BY_ROLE = {
       links: [
         { to: '/pos/billing', label: 'Billing', icon: 'pos' },
         { to: '/pos/invoices', label: 'Invoices', icon: 'invoice' },
+        { to: '/pos/returns', label: 'Returns & Exchange', icon: 'return' },
         { to: '/pos/customers', label: 'Customers', icon: 'customers' },
       ],
     },
@@ -135,6 +137,7 @@ const NAV_BY_ROLE = {
       links: [
         { to: '/pos/billing', label: 'Billing', icon: 'pos' },
         { to: '/pos/invoices', label: 'Invoices', icon: 'invoice' },
+        { to: '/pos/returns', label: 'Returns & Exchange', icon: 'return' },
         { to: '/pos/customers', label: 'Customers', icon: 'customers' },
       ],
     },
@@ -162,6 +165,7 @@ const NAV_BY_ROLE = {
       links: [
         { to: '/pos/billing', label: 'Billing', icon: 'pos' },
         { to: '/pos/invoices', label: 'Invoices', icon: 'invoice' },
+        { to: '/pos/returns', label: 'Returns & Exchange', icon: 'return' },
         { to: '/pos/customers', label: 'Customers', icon: 'customers' },
       ],
     },
@@ -205,8 +209,10 @@ const TITLES = [
   ['/inventory/transfers', 'Branch Transfers'],
   ['/inventory/stock-ops', 'Stock Operations'],
   ['/purchasing/suppliers', 'Suppliers & Purchases'],
-  ['/pos/billing', 'Billing'],
-  ['/pos/invoices', 'Invoices'],
+  ['/pos/billing', 'POS Billing'],
+  ['/pos/invoices', 'Sales & Invoices'],
+  ['/pos/sales', 'Sales & Invoices'],
+  ['/pos/returns', 'Returns & Exchanges'],
   ['/pos/customers', 'Customers'],
   ['/karigar', 'Manufacturing'],
 ];

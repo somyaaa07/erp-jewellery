@@ -47,6 +47,7 @@ import purchaseRoutes from './src/routes/purchaseRoutes.js';
 // Phase 6 - Sales
 import customerRoutes from './src/routes/customerRoutes.js';
 import saleRoutes from './src/routes/saleRoutes.js';
+import taxSettingsRoutes from './src/routes/taxSettingsRoutes.js';
 
 // Phase 7 - Control
 import stockAuditRoutes from './src/routes/stockAuditRoutes.js';
@@ -115,6 +116,7 @@ app.use('/api/purchases', purchaseRoutes);
 // Phase 6
 app.use('/api/customers', customerRoutes);
 app.use('/api/sales', saleRoutes);
+app.use('/api/tax-settings', taxSettingsRoutes);
 
 // Phase 7
 app.use('/api/stock-audits', stockAuditRoutes);

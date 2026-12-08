@@ -1,360 +1,553 @@
 // controllers/saleController.js
-// Customer -> Sale -> Sale Items -> Inventory.
-// Every SaleItem also freezes a PriceSnapshot, so even if the gold rate changes tomorrow the
-// amount on an old invoice never changes.
-//
-// IMPORTANT (changed): storage is single (wholesale) now, with the display tray as a separate
-// physical bucket stock is moved into. A sale can draw from EITHER bucket, chosen per line via
-// `source`:
-//   source: 'TRAY'      (default) - sells out of the display tray, priced at the RETAIL profile.
-//                          For BULK items this needs a piece `quantity`.
-//   source: 'WHOLESALE' - sells directly out of the wholesale box, priced at the WHOLESALE
-//                          profile. For BULK items this can be a piece `quantity` OR a manually
-//                          entered `weight_removed` in grams (how much was physically taken out
-//                          of the box) - whichever the counter actually measured.
-// The sale's own sale_type is WHOLESALE only if every line drew from the wholesale bucket;
-// otherwise it is RETAIL (this replaces the old channel-based rule).
+// Production POS Billing Controller.
+// Reuses models, connects pricingService, saleService, and returnService.
+
+import { Op } from 'sequelize';
 import db from '../models/index.js';
 import { AppError } from '../middlewares/errorHandler.js';
-import { releaseTrayPieceForSale } from './displayTrayController.js';
-import { computeItemPrice } from '../utils/pricingEngine.js';
-
-const SALE_SOURCES = ['TRAY', 'WHOLESALE'];
-
-// Same trick as itemController.computeBucketPricing: hand computeItemPrice a stand-in whose
-// BulkItem numbers represent only the bucket (tray or wholesale) this sale line is drawing from.
-function bucketView(item, pieces, gross, net) {
-  return {
-    tenant_id: item.tenant_id,
-    branch_id: item.branch_id,
-    mode: item.mode,
-    override_price: item.override_price,
-    ProductMaster: item.ProductMaster,
-    MetalDetail: item.MetalDetail,
-    StoneDetails: item.StoneDetails,
-    BulkItem: { total_pieces: pieces, total_gross_weight: gross, total_net_weight: net },
-  };
-}
+import {
+  buildCartPricingQuote,
+  calculateItemPrice,
+} from '../services/pricingService.js';
+import {
+  checkoutSale,
+  getPrintableSaleInvoice,
+} from '../services/saleService.js';
+import {
+  processSaleReturn,
+  getReturnableSaleItems,
+} from '../services/returnService.js';
 
 const {
-  sequelize, Sale, SaleItem, Invoice, Customer, Item, BulkItem, MetalDetail,
-  StoneDetail, ProductMaster, Category, PriceSnapshot, StockMovement, Branch, Tenant,
+  Sale,
+  SaleItem,
+  SalePayment,
+  OldGoldEntry,
+  SaleReturn,
+  SaleReturnItem,
+  Customer,
+  Item,
+  BulkItem,
+  ProductMaster,
+  Category,
+  MetalDetail,
+  StoneDetail,
+  DisplayTrayItem,
+  Invoice,
+  Branch,
+  User,
 } = db;
 
-function generateNumber(prefix) {
-  return `${prefix}-${Date.now().toString().slice(-8)}`;
+/**
+ * Resolves an inventory item for POS billing using identifier fallback hierarchy:
+ * 1. Exact Item.barcode_value
+ * 2. Exact Item.huid_code
+ * 3. DisplayTrayItem.item_code (linking to Item)
+ * 4. ProductMaster.design_code (unique per tenant, mapped to branch items)
+ * 5. Barcode prefix (e.g. SKU prefix before '|')
+ * 6. Item ID ('ITEM-123' or numeric '123')
+ *
+ * Enforces tenant isolation, branch scoping, and guards against ambiguous multi-matches.
+ */
+export async function findInventoryItemByCode({
+  code,
+  tenant_id,
+  branch_id = null,
+  options = {},
+}) {
+  const rawCode = String(code || '').trim();
+  if (!rawCode) return null;
+
+  const baseWhere = { tenant_id };
+  if (branch_id) baseWhere.branch_id = branch_id;
+
+  const fullInclude = [
+    { model: ProductMaster, include: [Category] },
+    MetalDetail,
+    StoneDetail,
+    BulkItem,
+  ];
+
+  // 1. Exact match on Item.barcode_value
+  let item = await Item.findOne({
+    where: { ...baseWhere, barcode_value: rawCode },
+    include: fullInclude,
+    ...options,
+  });
+  if (item) return item;
+
+  // 2. Exact match on Item.huid_code (BIS hallmark code)
+  const huidItems = await Item.findAll({
+    where: { ...baseWhere, huid_code: rawCode },
+    include: fullInclude,
+    ...options,
+  });
+  if (huidItems.length === 1) {
+    return huidItems[0];
+  }
+  if (huidItems.length > 1) {
+    const inStock = huidItems.filter((i) => i.status === 'IN_STOCK');
+    if (inStock.length === 1) return inStock[0];
+    if (inStock.length > 1) {
+      throw new AppError(
+        `Multiple in-stock items found matching HUID "${rawCode}". Please scan the specific item barcode.`,
+        409
+      );
+    }
+    return huidItems[0];
+  }
+
+  // 3. Exact match on DisplayTrayItem.item_code
+  const trayWhere = { tenant_id, item_code: rawCode };
+  if (branch_id) trayWhere.branch_id = branch_id;
+  const trayPiece = await DisplayTrayItem.findOne({
+    where: trayWhere,
+    ...options,
+  });
+  if (trayPiece && trayPiece.item_id) {
+    const pieceItem = await Item.findOne({
+      where: { ...baseWhere, id: trayPiece.item_id },
+      include: fullInclude,
+      ...options,
+    });
+    if (pieceItem) return pieceItem;
+  }
+
+  // 4. Match on ProductMaster.design_code (e.g. MR002 shown in Find Stock)
+  const product = await ProductMaster.findOne({
+    where: { tenant_id, design_code: rawCode },
+    ...options,
+  });
+  if (product) {
+    const designItems = await Item.findAll({
+      where: { ...baseWhere, product_master_id: product.id },
+      include: fullInclude,
+      ...options,
+    });
+    if (designItems.length === 1) {
+      return designItems[0];
+    }
+    if (designItems.length > 1) {
+      const inStock = designItems.filter((i) => i.status === 'IN_STOCK');
+      if (inStock.length === 1) return inStock[0];
+      if (inStock.length > 1) {
+        throw new AppError(
+          `Multiple in-stock inventory items found for design "${rawCode}". Please scan the specific item barcode or HUID.`,
+          409
+        );
+      }
+      return designItems[0];
+    }
+  }
+
+  // 5. Match on barcode prefix (e.g. 'SKU|...' or barcode without weight/purity suffix)
+  const prefixItems = await Item.findAll({
+    where: {
+      ...baseWhere,
+      barcode_value: { [Op.like]: `${rawCode}|%` },
+    },
+    include: fullInclude,
+    ...options,
+  });
+  if (prefixItems.length === 1) {
+    return prefixItems[0];
+  }
+  if (prefixItems.length > 1) {
+    const inStock = prefixItems.filter((i) => i.status === 'IN_STOCK');
+    if (inStock.length === 1) return inStock[0];
+    if (inStock.length > 1) {
+      throw new AppError(
+        `Multiple in-stock items found matching code prefix "${rawCode}". Please scan the full barcode.`,
+        409
+      );
+    }
+    return prefixItems[0];
+  }
+
+  // 6. Match on Item ID ('ITEM-123' or numeric '123')
+  let parsedId = null;
+  if (/^ITEM-\d+$/i.test(rawCode)) {
+    parsedId = parseInt(rawCode.replace(/^ITEM-/i, ''), 10);
+  } else if (/^\d+$/.test(rawCode)) {
+    parsedId = parseInt(rawCode, 10);
+  }
+  if (parsedId) {
+    const idItem = await Item.findOne({
+      where: { ...baseWhere, id: parsedId },
+      include: fullInclude,
+      ...options,
+    });
+    if (idItem) return idItem;
+  }
+
+  return null;
 }
 
-function round2(n) { return Math.round(n * 100) / 100; }
+/**
+ * Validates and resolves the authorized branch_id for the request.
+ * - Non-admin users are strictly locked to their assigned req.scope.branch_id.
+ * - Admin users (req.scope.branch_id === null) must specify an active branch belonging to the tenant.
+ */
+export async function resolveAuthorizedBranchId(req, requestedBranchId) {
+  const tenant_id = req.scope?.tenant_id || req.user?.tenant_id;
+  if (!tenant_id) {
+    throw new AppError('Tenant context is required.', 401);
+  }
 
-// items: [{ item_id, quantity (pieces for BULK, always 1 for PIECE) }]
-export const createSale = async (req, res, next) => {
-  const t = await sequelize.transaction();
+  // Non-admin user with locked branch scope
+  if (req.scope?.branch_id) {
+    if (requestedBranchId && Number(requestedBranchId) !== Number(req.scope.branch_id)) {
+      throw new AppError('You are not authorized to perform transactions for this branch.', 403);
+    }
+    return req.scope.branch_id;
+  }
+
+  // Admin user: check requested branch
+  if (!requestedBranchId) {
+    return null;
+  }
+
+  const branch = await Branch.findOne({
+    where: {
+      id: requestedBranchId,
+      tenant_id,
+      is_active: true,
+    },
+  });
+
+  if (!branch) {
+    throw new AppError('Invalid or unauthorized branch selected.', 400);
+  }
+
+  return branch.id;
+}
+
+/**
+ * Barcode Scanner & Lookup Endpoint
+ * GET /api/sales/item/barcode/:barcode
+ * Validates tenant, branch, and IN_STOCK eligibility. Returns live pricing quote.
+ */
+export const lookupBarcode = async (req, res, next) => {
   try {
-    const branch_id = req.scope.branch_id || req.body.branch_id;
-    if (!branch_id) throw new AppError('A branch is required to create a sale', 400);
-
-    const { customer_id, items, discount_amount, payment_status } = req.body;
-    if (!Array.isArray(items) || items.length === 0) throw new AppError('Add at least one item to the bill', 400);
-
-    if (customer_id) {
-      const customer = await Customer.findOne({ where: { id: customer_id, tenant_id: req.scope.tenant_id }, transaction: t });
-      if (!customer) throw new AppError('Customer not found', 404);
+    const { barcode } = req.params;
+    const requestedBranch = req.query?.branch_id || req.headers?.['x-branch-id'] || null;
+    let branch_id = null;
+    if (requestedBranch || req.scope?.branch_id) {
+      branch_id = await resolveAuthorizedBranchId(req, requestedBranch);
     }
 
-    const sale = await Sale.create({
-      tenant_id: req.scope.tenant_id, branch_id, customer_id: customer_id || null,
-      sale_number: generateNumber('INV'), sale_date: new Date().toISOString().slice(0, 10),
-      sale_type: 'RETAIL', discount_amount: discount_amount || 0, status: 'DRAFT',
-    }, { transaction: t });
+    const item = await findInventoryItemByCode({
+      code: barcode,
+      tenant_id: req.scope.tenant_id,
+      branch_id,
+    });
 
-    let subtotal = 0;
-    let gstTotal = 0;
-    const sourcesSeen = new Set();
-
-    for (const line of items) {
-      const item = await Item.findOne({
-        where: { id: line.item_id, tenant_id: req.scope.tenant_id },
-        include: [{ model: ProductMaster, include: [Category] }, MetalDetail, StoneDetail, BulkItem],
-        transaction: t, lock: true,
-      });
-      if (!item) throw new AppError(`Item ${line.item_id} not found`, 404);
-      if (item.status !== 'IN_STOCK') throw new AppError(`Item ${line.item_id} is not available for sale (status: ${item.status})`, 409);
-
-      // Which bucket is this line actually being sold out of - the display tray, or straight
-      // out of the wholesale box? This decides both the price profile and which bucket gets
-      // debited, independent of the item's own `channel` field.
-      const source = SALE_SOURCES.includes(String(line.source || '').toUpperCase())
-        ? String(line.source).toUpperCase()
-        : 'TRAY';
-      sourcesSeen.add(source);
-      const profileType = source === 'TRAY' ? 'RETAIL' : 'WHOLESALE';
-
-      let quantity;          // pieces actually sold (BULK) or 1 (PIECE)
-      let priceResult;
-      let manualWeightRemoved = null;
-      // computeItemPrice quotes BULK stock PER PIECE, so a line's real amounts are that unit
-      // price x scale. A manual-gram line is priced as one weight-based unit, so its scale is 1.
-      let scale = 1;
-      let grossRemoved = 0;  // physical weight leaving the bucket for this line
-      let netRemoved = 0;
-
-      if (item.mode === 'PIECE') {
-        if (source === 'TRAY' && !item.is_tray_display) {
-          throw new AppError(`Item ${item.id} is not on the tray - it is still in the wholesale store`, 409);
-        }
-        if (source === 'WHOLESALE' && item.is_tray_display) {
-          throw new AppError(`Item ${item.id} is on the tray, not in the wholesale store - sell it as a TRAY line`, 409);
-        }
-        quantity = 1;
-        priceResult = await computeItemPrice(item, profileType, {});
-      } else {
-        // BULK item - drawing from whichever bucket `source` points at.
-        const bucketPieces = source === 'TRAY' ? Number(item.BulkItem.tray_pieces) : Number(item.BulkItem.total_pieces);
-        const bucketGross = source === 'TRAY' ? Number(item.BulkItem.tray_gross_weight) : Number(item.BulkItem.total_gross_weight);
-        const bucketNet = source === 'TRAY' ? Number(item.BulkItem.tray_net_weight) : Number(item.BulkItem.total_net_weight);
-
-        // Wholesale is weight-wise, so stock is "available" while it has weight, even when no
-        // piece count is tracked. The legacy tray bucket is still counted in pieces.
-        const hasStock = source === 'WHOLESALE' ? bucketGross > 0 : bucketPieces > 0;
-        if (!hasStock) {
-          throw new AppError(`Item ${item.id} has no stock in the ${source === 'TRAY' ? 'display tray' : 'wholesale store'} to sell from`, 409);
-        }
-        if (source === 'WHOLESALE' && bucketPieces <= 0 && !line.weight_removed) {
-          throw new AppError(`Item ${item.id} is tracked by weight only - enter the weight (grams) to sell`, 400);
-        }
-
-        if (source === 'WHOLESALE' && line.weight_removed) {
-          // Manual gram entry: the counter just weighed out however many grams were taken from
-          // the wholesale box, without counting exact pieces. Price and deduct by that weight.
-          manualWeightRemoved = Number(line.weight_removed);
-          if (manualWeightRemoved <= 0 || manualWeightRemoved > bucketGross) {
-            throw new AppError(`weight_removed for item ${item.id} must be between 0 and ${bucketGross}g (available in wholesale)`, 400);
-          }
-          const avgNetPerGram = bucketNet / bucketGross;
-          netRemoved = Number((manualWeightRemoved * avgNetPerGram).toFixed(3));
-          grossRemoved = manualWeightRemoved;
-          quantity = 1; // priced as a single weight-based line, not per piece
-          scale = 1;
-          priceResult = await computeItemPrice(bucketView(item, 1, manualWeightRemoved, netRemoved), profileType, {});
-        } else {
-          quantity = Number(line.quantity || 1);
-          if (quantity <= 0 || quantity > bucketPieces) {
-            throw new AppError(`Requested quantity for item ${item.id} exceeds the ${bucketPieces} piece(s) available in the ${source === 'TRAY' ? 'display tray' : 'wholesale store'}`, 400);
-          }
-          const perPieceGross = bucketGross / bucketPieces;
-          const perPieceNet = bucketNet / bucketPieces;
-          scale = quantity;
-          grossRemoved = Number((perPieceGross * quantity).toFixed(3));
-          netRemoved = Number((perPieceNet * quantity).toFixed(3));
-          priceResult = await computeItemPrice(
-            bucketView(item, quantity, perPieceGross * quantity, perPieceNet * quantity),
-            profileType, {}
-          );
-        }
-      }
-
-      const unit = priceResult.breakdown || {};
-      const b = {
-        ...unit,
-        gold_value: (unit.gold_value || 0) * scale,
-        making_charge: (unit.making_charge || 0) * scale,
-        wastage_amount: (unit.wastage_amount || 0) * scale,
-        stone_value: (unit.stone_value || 0) * scale,
-        other_charges: (unit.other_charges || 0) * scale,
-        gst_amount: (unit.gst_amount || 0) * scale,
-        net_weight: (unit.net_weight || 0) * scale,
-      };
-      const lineFinalPrice = round2(priceResult.final_price * scale);
-
-      const saleItem = await SaleItem.create({
-        sale_id: sale.id, item_id: item.id, sale_source: source, manual_weight_removed: manualWeightRemoved,
-        gold_rate_used: b.gold_rate_used || 0, purity: b.purity || item.MetalDetail?.purity || '',
-        net_weight_used: b.net_weight || 0,
-        gold_value: b.gold_value || 0,
-        making_charge_amount: b.making_charge || 0,
-        wastage_amount: b.wastage_amount || 0,
-        stone_value: b.stone_value || 0,
-        gst_amount: b.gst_amount || 0,
-        final_price: lineFinalPrice,
-      }, { transaction: t });
-
-      await PriceSnapshot.create({
-        tenant_id: req.scope.tenant_id, item_id: item.id, sale_item_id: saleItem.id, profile_type: profileType,
-        gold_rate_used: b.gold_rate_used || 0, purity: b.purity || '', net_weight_used: b.net_weight || 0,
-        gold_value: b.gold_value || 0, making_charge_amount: b.making_charge || 0,
-        wastage_amount: b.wastage_amount || 0, stone_value: b.stone_value || 0,
-        other_charges: b.other_charges || 0, gst_amount: b.gst_amount || 0, final_price: lineFinalPrice,
-      }, { transaction: t });
-
-      subtotal += lineFinalPrice - (b.gst_amount || 0);
-      gstTotal += (b.gst_amount || 0);
-
-      // ---- Inventory update: sale reduces exactly the bucket it was sold from ----
-      if (item.mode === 'BULK') {
-        const piecesTrackedBefore = item.BulkItem.grandTotalPieces() > 0;
-        if (source === 'TRAY') {
-          item.BulkItem.tray_pieces = Number(item.BulkItem.tray_pieces) - quantity;
-          item.BulkItem.tray_gross_weight = Number(item.BulkItem.tray_gross_weight) - grossRemoved;
-          item.BulkItem.tray_net_weight = Number(item.BulkItem.tray_net_weight) - netRemoved;
-        } else {
-          item.BulkItem.total_pieces = manualWeightRemoved != null
-            ? item.BulkItem.total_pieces // manual gram sale doesn't necessarily remove a whole piece
-            : Number(item.BulkItem.total_pieces) - quantity;
-          item.BulkItem.total_gross_weight = Number(item.BulkItem.total_gross_weight) - grossRemoved;
-          item.BulkItem.total_net_weight = Number(item.BulkItem.total_net_weight) - netRemoved;
-        }
-        await item.BulkItem.save({ transaction: t });
-
-        // A lot counted in pieces is sold out when its pieces run out; a weight-only lot is
-        // sold out when its weight runs out.
-        if ((piecesTrackedBefore && item.BulkItem.grandTotalPieces() <= 0) || item.BulkItem.grandTotalGrossWeight() <= 0.0005) {
-          item.status = 'SOLD';
-          await item.save({ transaction: t, userId: req.user.id });
-        }
-      } else {
-        item.status = 'SOLD';
-        await item.save({ transaction: t, userId: req.user.id });
-        // If this piece sits in a display tray slot, free the slot and record the release date.
-        await releaseTrayPieceForSale(item.id, sale.id, req.user.id, t);
-      }
-
-      await StockMovement.create({
-        tenant_id: req.scope.tenant_id, branch_id, item_id: item.id, movement_type: 'SALE',
-        bucket: item.mode === 'BULK' ? source : (item.is_tray_display ? 'TRAY' : 'WHOLESALE'),
-        quantity_change: -quantity, weight_change: -(item.mode === 'BULK' ? grossRemoved : (b.net_weight || 0)),
-        reference_type: 'SALE', reference_id: sale.id, created_by: req.user.id,
-      }, { transaction: t });
+    if (!item) {
+      throw new AppError(`No inventory item found matching barcode "${barcode}".`, 404);
     }
 
-    // A bill made purely of wholesale-sourced lines is a wholesale bill; anything else is retail.
-    sale.sale_type = sourcesSeen.size === 1 && sourcesSeen.has('WHOLESALE') ? 'WHOLESALE' : 'RETAIL';
-    sale.subtotal_amount = round2(subtotal);
-    sale.gst_amount = round2(gstTotal);
-    sale.total_amount = round2(subtotal + gstTotal - Number(discount_amount || 0));
-    sale.payment_status = payment_status || 'PAID';
-    sale.status = 'CONFIRMED';
-    await sale.save({ transaction: t });
+    if (item.status !== 'IN_STOCK') {
+      throw new AppError(
+        `Item #${item.id} is not available for sale (current status: ${item.status}).`,
+        409
+      );
+    }
 
-    await Invoice.create({
-      tenant_id: req.scope.tenant_id, branch_id, sale_id: sale.id,
-      invoice_number: generateNumber('BILL'), total_amount: sale.total_amount,
-    }, { transaction: t });
+    // Default to Retail tray price if on tray; wholesale if stored in wholesale
+    const defaultSource = item.is_tray_display ? 'TRAY' : 'WHOLESALE';
+    const profileType = defaultSource === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL';
 
-    await t.commit();
+    let pricingQuote = null;
+    let pricingError = null;
+    try {
+      pricingQuote = await calculateItemPrice(item, profileType);
+    } catch (err) {
+      pricingError = err.message;
+    }
 
-    // Return the full printable invoice straight away, so the POS screen can show and print it.
-    const printable = await buildInvoicePayload(sale.id, req.scope.tenant_id);
-    res.status(201).json(printable);
+    res.json({
+      id: item.id,
+      mode: item.mode,
+      huid_code: item.huid_code || null,
+      barcode_value: item.barcode_value,
+      status: item.status,
+      channel: item.channel,
+      is_tray_display: item.is_tray_display,
+      branch_id: item.branch_id,
+      product: {
+        id: item.ProductMaster?.id,
+        name: item.ProductMaster?.product_name || `Item #${item.id}`,
+        design_code: item.ProductMaster?.design_code || '',
+        category: item.ProductMaster?.Category?.name || '',
+        metal_type: item.ProductMaster?.metal_type || item.MetalDetail?.metal_type || 'GOLD',
+        hsn_code: item.ProductMaster?.hsn_code || '7113',
+      },
+      metal: item.MetalDetail
+        ? {
+            purity: item.MetalDetail.purity,
+            gross_weight: Number(item.MetalDetail.gross_weight),
+            net_weight: Number(item.MetalDetail.net_weight),
+            less_weight: Number(item.MetalDetail.less_weight || 0),
+          }
+        : null,
+      bulk_stock: item.mode === 'BULK' && item.BulkItem
+        ? {
+            total_pieces: Number(item.BulkItem.total_pieces),
+            total_gross_weight: Number(item.BulkItem.total_gross_weight),
+            tray_pieces: Number(item.BulkItem.tray_pieces),
+            tray_gross_weight: Number(item.BulkItem.tray_gross_weight),
+          }
+        : null,
+      stones: (item.StoneDetails || []).map((s) => ({
+        id: s.id,
+        stone_type: s.stone_type,
+        stone_weight_carat: Number(s.stone_weight_carat),
+        stone_rate: Number(s.stone_rate),
+      })),
+      default_source: defaultSource,
+      pricing: pricingQuote,
+      pricing_error: pricingError,
+    });
   } catch (err) {
-    await t.rollback();
     next(err);
   }
 };
 
-export const listSales = async (req, res, next) => {
+/**
+ * Live Cart Pricing Preview
+ * POST /api/sales/pricing-preview
+ * Server calculates authoritative subtotal, taxes, discounts, old gold credit, and payable total.
+ */
+export const previewPricing = async (req, res, next) => {
   try {
-    const where = { tenant_id: req.scope.tenant_id };
-    if (req.scope.branch_id) where.branch_id = req.scope.branch_id;
-    if (req.query.sale_type) where.sale_type = req.query.sale_type;
+    const requestedBranch = req.body?.branch_id || req.headers?.['x-branch-id'];
+    const branch_id = await resolveAuthorizedBranchId(req, requestedBranch);
+    if (!branch_id) {
+      throw new AppError('A branch is required for pricing preview. Please select an active branch.', 400);
+    }
 
-    const sales = await Sale.findAll({ where, include: [Customer, Invoice], order: [['created_at', 'DESC']], limit: 200 });
-    res.json(sales);
-  } catch (err) { next(err); }
-};
+    const { items = [], old_gold_entries = [], discount_amount = 0 } = req.body || {};
 
-export const getSale = async (req, res, next) => {
-  try {
-    const payload = await buildInvoicePayload(req.params.id, req.scope.tenant_id);
-    if (!payload) throw new AppError('Sale not found', 404);
-    res.json(payload);
-  } catch (err) { next(err); }
-};
+    const quote = await buildCartPricingQuote({
+      tenant_id: req.scope.tenant_id,
+      branch_id,
+      items,
+      old_gold_entries,
+      discount_amount,
+    });
 
-// GET /sales/:id/invoice - everything the printable bill needs, in one response.
-export const getInvoice = async (req, res, next) => {
-  try {
-    const payload = await buildInvoicePayload(req.params.id, req.scope.tenant_id);
-    if (!payload) throw new AppError('Invoice not found', 404);
-    res.json(payload);
-  } catch (err) { next(err); }
+    res.json(quote);
+  } catch (err) {
+    next(err);
+  }
 };
 
 /**
- * Builds a self-contained invoice object: shop header, customer, line items with their
- * design names and weights, and the totals. Nothing here is recalculated - it all comes from
- * the frozen sale records, so a reprint is always identical to the original bill.
+ * Atomic Checkout & Invoice Creation
+ * POST /api/sales/checkout or POST /api/sales
  */
-async function buildInvoicePayload(saleId, tenantId) {
-  const sale = await Sale.findOne({
-    where: { id: saleId, tenant_id: tenantId },
-    include: [
-      Customer,
-      Invoice,
-      {
-        model: SaleItem,
-        include: [{ model: Item, include: [{ model: ProductMaster, include: [Category] }, MetalDetail] }],
-      },
-    ],
-  });
-  if (!sale) return null;
+export const createSale = async (req, res, next) => {
+  try {
+    const requestedBranch = req.body?.branch_id || req.headers?.['x-branch-id'];
+    const branch_id = await resolveAuthorizedBranchId(req, requestedBranch);
+    if (!branch_id) {
+      throw new AppError('A branch is required to create a sale. Please select an active branch.', 400);
+    }
 
-  const [branch, tenant] = await Promise.all([
-    Branch.findByPk(sale.branch_id),
-    Tenant.findByPk(tenantId),
-  ]);
+    const {
+      customer_id,
+      items,
+      old_gold,
+      payments,
+      discount_amount,
+      notes,
+      sale_date,
+    } = req.body;
 
-  const lines = (sale.SaleItems || []).map((si) => {
-    const item = si.Item;
-    const product = item?.ProductMaster;
-    return {
-      sale_item_id: si.id,
-      item_id: si.item_id,
-      product_name: product?.product_name || `Item #${si.item_id}`,
-      design_code: product?.design_code || '',
-      category: product?.Category?.name || '',
-      metal_type: product?.metal_type || item?.MetalDetail?.metal_type || '',
-      purity: si.purity,
-      channel: si.sale_source === 'WHOLESALE' ? 'WHOLESALE' : 'RETAIL',
-      sale_source: si.sale_source,
-      manual_weight_removed: si.manual_weight_removed != null ? Number(si.manual_weight_removed) : null,
-      hsn_code: product?.hsn_code || '7113',
-      gold_rate_used: Number(si.gold_rate_used),
-      net_weight: Number(si.net_weight_used),
-      gold_value: Number(si.gold_value),
-      making_charge: Number(si.making_charge_amount),
-      wastage_amount: Number(si.wastage_amount),
-      stone_value: Number(si.stone_value),
-      gst_amount: Number(si.gst_amount),
-      line_total: Number(si.final_price),
-    };
-  });
+    if (!items || !Array.isArray(items) || items.length === 0) {
+      throw new AppError('Sale must contain at least one item.', 400);
+    }
 
-  return {
-    id: sale.id,
-    sale_number: sale.sale_number,
-    invoice_number: sale.Invoice?.invoice_number || sale.sale_number,
-    invoice_date: sale.sale_date,
-    generated_at: sale.Invoice?.generated_at || sale.createdAt,
-    sale_type: sale.sale_type,
-    status: sale.status,
-    payment_status: sale.payment_status,
-    shop: {
-      name: tenant?.name || 'Jewellery Store',
-      branch_name: branch?.name || '',
-      address: branch?.address || '',
-      gstin: branch?.gstin || '',
-      phone: tenant?.owner_phone || '',
-    },
-    customer: sale.Customer
-      ? { id: sale.Customer.id, name: sale.Customer.name, phone: sale.Customer.phone, address: sale.Customer.address, gstin: sale.Customer.gstin }
-      : { name: 'Walk-in Customer', phone: '', address: '', gstin: '' },
-    lines,
-    totals: {
-      subtotal: Number(sale.subtotal_amount),
-      gst: Number(sale.gst_amount),
-      discount: Number(sale.discount_amount),
-      grand_total: Number(sale.total_amount),
-    },
-  };
-}
+    const printableInvoice = await checkoutSale({
+      tenant_id: req.scope.tenant_id,
+      branch_id,
+      user_id: req.user.id,
+      customer_id,
+      items,
+      old_gold: old_gold || [],
+      payments: payments || [],
+      discount_amount: discount_amount || 0,
+      notes,
+      sale_date,
+    });
+
+    res.status(201).json(printableInvoice);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Paginated and Filtered Sales List
+ * GET /api/sales
+ */
+export const listSales = async (req, res, next) => {
+  try {
+    const where = { tenant_id: req.scope.tenant_id };
+
+    const branch_id = req.query.branch_id || req.scope.branch_id;
+    if (branch_id) where.branch_id = branch_id;
+
+    if (req.query.sale_type) where.sale_type = req.query.sale_type;
+    if (req.query.payment_status) where.payment_status = req.query.payment_status;
+    if (req.query.status) where.status = req.query.status;
+
+    if (req.query.start_date && req.query.end_date) {
+      where.sale_date = { [Op.between]: [req.query.start_date, req.query.end_date] };
+    } else if (req.query.start_date) {
+      where.sale_date = { [Op.gte]: req.query.start_date };
+    } else if (req.query.end_date) {
+      where.sale_date = { [Op.lte]: req.query.end_date };
+    }
+
+    if (req.query.customer_id) {
+      where.customer_id = req.query.customer_id;
+    }
+
+    if (req.query.search) {
+      const q = String(req.query.search).trim();
+      where[Op.or] = [
+        { sale_number: { [Op.like]: `%${q}%` } },
+        { invoice_number: { [Op.like]: `%${q}%` } },
+        { '$Customer.name$': { [Op.like]: `%${q}%` } },
+        { '$Customer.phone$': { [Op.like]: `%${q}%` } },
+      ];
+    }
+
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const offset = (page - 1) * limit;
+
+    const { count, rows } = await Sale.findAndCountAll({
+      where,
+      include: [
+        { model: Customer, attributes: ['id', 'name', 'phone', 'gstin'] },
+        { model: Invoice, attributes: ['id', 'invoice_number'] },
+        { model: SalePayment, attributes: ['id', 'payment_method', 'amount'] },
+        { model: Branch, attributes: ['id', 'name'] },
+      ],
+      order: [['created_at', 'DESC']],
+      limit,
+      offset,
+      distinct: true,
+    });
+
+    res.json({
+      total: count,
+      page,
+      limit,
+      pages: Math.ceil(count / limit),
+      sales: rows,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Detailed Sale View
+ * GET /api/sales/:id
+ */
+export const getSale = async (req, res, next) => {
+  try {
+    const payload = await getPrintableSaleInvoice(req.params.id, req.scope.tenant_id);
+    if (!payload) throw new AppError('Sale not found.', 404);
+    res.json(payload);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Printable Invoice Payload
+ * GET /api/sales/:id/invoice
+ */
+export const getInvoice = async (req, res, next) => {
+  try {
+    const payload = await getPrintableSaleInvoice(req.params.id, req.scope.tenant_id);
+    if (!payload) throw new AppError('Invoice not found.', 404);
+    res.json(payload);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Returnable Line Items for a Sale
+ * GET /api/sales/:id/returnable-items
+ */
+export const getReturnableItems = async (req, res, next) => {
+  try {
+    const data = await getReturnableSaleItems(req.params.id, req.scope.tenant_id);
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Process Sale Return & Reversal
+ * POST /api/sales/:id/return
+ */
+export const processReturn = async (req, res, next) => {
+  try {
+    const branch_id = req.scope.branch_id || req.body.branch_id;
+    if (!branch_id) throw new AppError('Branch is required for return processing.', 400);
+
+    const {
+      return_type,
+      replacement_sale_id,
+      return_items,
+      refund_method,
+      reason,
+      notes,
+    } = req.body;
+
+    const result = await processSaleReturn({
+      tenant_id: req.scope.tenant_id,
+      branch_id,
+      user_id: req.user.id,
+      sale_id: req.params.id,
+      return_type,
+      replacement_sale_id,
+      return_items,
+      refund_method,
+      reason,
+      notes,
+    });
+
+    res.status(201).json(result);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * List Returns for a Sale or Tenant
+ * GET /api/sales/:id/returns
+ */
+export const getSaleReturns = async (req, res, next) => {
+  try {
+    const returns = await SaleReturn.findAll({
+      where: { sale_id: req.params.id, tenant_id: req.scope.tenant_id },
+      include: [
+        { model: SaleReturnItem, include: [{ model: Item, include: [ProductMaster] }] },
+        { model: User, as: 'processedBy', attributes: ['id', 'name'] },
+      ],
+      order: [['created_at', 'DESC']],
+    });
+    res.json(returns);
+  } catch (err) {
+    next(err);
+  }
+};
