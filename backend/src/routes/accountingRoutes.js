@@ -1,0 +1,33 @@
+import express from 'express';
+import auth from '../middlewares/auth.js';
+import tenantScope from '../middlewares/tenantScope.js';
+import rbac from '../middlewares/rbac.js';
+import * as c from '../controllers/accountingController.js';
+
+const router = express.Router();
+router.use(auth, tenantScope);
+const view = rbac('ACCOUNTING_VIEW'); const edit = rbac('ACCOUNTING_EDIT');
+
+router.get('/accounts', view, c.listAccounts);
+router.post('/accounts', edit, c.createAccount);
+router.get('/accounts/:id/ledger', view, c.accountLedger);
+router.patch('/accounts/:id', edit, c.updateAccount);
+router.get('/settings', view, c.getSettingsRoute);
+router.put('/settings', edit, c.updateSettings);
+router.get('/journals', view, c.listJournals);
+router.post('/journals', edit, c.postManual);
+router.get('/journals/:id', view, c.getJournal);
+router.post('/journals/:id/reverse', edit, c.reverseJournal);
+router.get('/trial-balance', view, c.trialBalance);
+router.get('/books/:kind', view, c.book);
+router.get('/party-ledger', view, c.partyLedger);
+router.get('/outstanding', view, c.outstanding);
+router.get('/gst-summary', view, c.gstSummary);
+router.get('/profit-and-loss', view, c.profitAndLoss);
+router.get('/balance-sheet', view, c.balanceSheet);
+router.get('/reconciliation', view, c.reconciliation);
+router.get('/audit-log', rbac('AUDIT_VIEW'), c.auditLog);
+router.get('/stock/items', rbac('INVENTORY_VIEW'), c.stockItems);
+router.get('/stock/integrity', rbac('INVENTORY_VIEW'), c.stockIntegrity);
+router.get('/stock/valuation', rbac('INVENTORY_VIEW'), c.stockValuation);
+export default router;
